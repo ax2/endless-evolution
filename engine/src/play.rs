@@ -19,6 +19,9 @@ const SCRIPT: &str = include_str!("../web/app.js");
 const BODY_INDEX: &str = include_str!("../web/body.html");
 const BODY_STYLE: &str = include_str!("../web/body.css");
 const BODY_SCRIPT: &str = include_str!("../web/body.js");
+const LAB_INDEX: &str = include_str!("../web/lab.html");
+const LAB_STYLE: &str = include_str!("../web/lab.css");
+const LAB_SCRIPT: &str = include_str!("../web/lab.js");
 
 pub fn serve(directory: &Path, port: u16) -> Result<()> {
     let server = Server::http(("127.0.0.1", port)).map_err(|e| anyhow!("{e}"))?;
@@ -28,11 +31,12 @@ pub fn serve(directory: &Path, port: u16) -> Result<()> {
     println!("无尽演化 · 打开 http://{address}/");
     println!("存档目录 {}", directory.display());
     for mut request in server.incoming_requests() {
-        let selected = if request.url().starts_with("/api/body/") {
-            &mut body
-        } else {
-            &mut session
-        };
+        let selected =
+            if request.url().starts_with("/api/body/") || request.url().starts_with("/api/lab") {
+                &mut body
+            } else {
+                &mut session
+            };
         let (status, mime, body) = selected.handle(&mut request, &address);
         let mut response = Response::from_string(body).with_status_code(status);
         for (name, value) in [
@@ -179,6 +183,13 @@ impl Session {
             }
         }
         let path = r.url();
+        if path == "/api/lab" || path.starts_with("/api/lab/") {
+            return match crate::lab::handle(&self.directory, self.id, r) {
+                Some(Ok(value)) => (200, JSON, value.to_string()),
+                Some(Err(error)) => (400, JSON, json!({"error":error.to_string()}).to_string()),
+                None => (404, JSON, json!({"error":"E_NOT_FOUND"}).to_string()),
+            };
+        }
         let api = path
             .strip_prefix("/api/body/")
             .or_else(|| path.strip_prefix("/api/"));
@@ -186,6 +197,15 @@ impl Session {
             (&Method::Get, "/", _) => return (200, "text/html; charset=utf-8", INDEX.into()),
             (&Method::Get, "/body", _) => {
                 return (200, "text/html; charset=utf-8", BODY_INDEX.into());
+            }
+            (&Method::Get, "/lab", _) => {
+                return (200, "text/html; charset=utf-8", LAB_INDEX.into());
+            }
+            (&Method::Get, "/lab.css", _) => {
+                return (200, "text/css; charset=utf-8", LAB_STYLE.into());
+            }
+            (&Method::Get, "/lab.js", _) => {
+                return (200, "text/javascript; charset=utf-8", LAB_SCRIPT.into());
             }
             (&Method::Get, "/style.css", _) => {
                 return (200, "text/css; charset=utf-8", STYLE.into());

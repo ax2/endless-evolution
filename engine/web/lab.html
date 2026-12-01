@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>无尽演化 · 演化实验台</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/body.css">
+<link rel="stylesheet" href="/lab.css">
+<script src="/lab.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="brand"><span class="mark" aria-hidden="true">◉</span><span>无尽演化<small>ENDLESS EVOLUTION</small></span></div>
+    <a class="quiet lab-link" href="/body">继续主线</a>
+  </header>
+  <main>
+    <nav class="chapters" aria-label="选择章节"><a href="/">双湾复苏</a><a href="/body">潮线之躯</a><a href="/lab" aria-current="page">实验台</a></nav>
+    <section class="intro">
+      <div><h1>演化实验台</h1><p>从同一个历史回合出发，对照两个未来。</p></div>
+    </section>
+    <p id="error" class="error" role="alert" hidden></p>
+    <section class="checkpoint habitat">
+      <div>
+        <h2>选择历史起点</h2>
+        <p id="source-note">读取《潮线之躯》主线存档。</p>
+        <p id="source-point" class="point-note"></p>
+      </div>
+      <div class="fork-controls">
+        <label for="checkpoint">历史回合</label>
+        <select id="checkpoint" disabled></select>
+        <button type="button" class="primary" id="fork" disabled>从此回合开分支</button>
+      </div>
+    </section>
+    <div class="branches" id="branches">
+      <section class="mission branch" data-lane="a">
+        <div class="section-head"><h2>分支 A</h2><span id="status-a">待选择</span></div>
+        <label for="select-a">实验存档</label><select id="select-a"></select>
+        <div id="origin-a" class="point-note"></div>
+        <div class="branch-actions"><label for="action-a">下一回合</label><select id="action-a" disabled></select><button id="go-a" type="button" class="primary" disabled>推进 A</button></div>
+      </section>
+      <section class="mission branch" data-lane="b">
+        <div class="section-head"><h2>分支 B</h2><span id="status-b">待选择</span></div>
+        <label for="select-b">实验存档</label><select id="select-b"></select>
+        <div id="origin-b" class="point-note"></div>
+        <div class="branch-actions"><label for="action-b">下一回合</label><select id="action-b" disabled></select><button id="go-b" type="button" class="primary" disabled>推进 B</button></div>
+      </section>
+    </div>
+    <section class="comparison-panel habitat">
+      <div class="section-head"><h2>同回合对照</h2><div class="compare-control"><label for="compare-turn">对照回合</label><select id="compare-turn" disabled></select></div></div>
+      <p id="comparison-note" class="point-note">创建两条分支后，可在这里比较结果。</p>
+      <div id="comparison"></div>
+    </section>
+    <section class="history evidence" id="evidence-section">
+      <div class="section-head"><h2>快照与事件</h2><button class="quiet" id="verify" type="button" disabled>核验所选分支回放</button></div>
+      <p id="verification" role="status"></p>
+      <div class="inspect-controls">
+        <label for="inspect-lane">时间线</label><select id="inspect-lane"><option value="main">主线</option><option value="a" selected>分支 A</option><option value="b">分支 B</option></select>
+        <label for="inspect-turn">回合</label><select id="inspect-turn" disabled></select>
+        <label for="scale">尺度</label><select id="scale"><option value="site">栖地</option><option value="body">个体</option><option value="tissue">组织</option></select>
+      </div>
+      <div id="snapshot"></div>
+      <div id="events"></div>
+    </section>
+  </main>
+</body>
+</html>

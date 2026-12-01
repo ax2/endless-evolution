@@ -6,6 +6,7 @@ use crate::regions::{self, RegionalWorld};
 use crate::world::{BUILD, Delta, RULES, Snapshot, State, genome, hash};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -25,6 +26,28 @@ const SCHEMA: &str = "
 pub struct Store {
     db: Connection,
     origin: State,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BranchOrigin {
+    pub source_run: u64,
+    pub turn: u8,
+    pub hash: String,
+}
+
+#[derive(Serialize)]
+pub struct BodyPoint {
+    pub state: Scenario,
+    pub hash: String,
+    pub event: Option<body::Turn>,
+}
+
+struct SavedEvent {
+    revision: u64,
+    before: String,
+    raw: String,
+    after: String,
+    build: String,
 }
 
 impl Store {
@@ -49,6 +72,14 @@ impl Store {
     }
 
     fn initialize(path: &Path, origin: State) -> Result<Self> {
+        Self::initialize_with(path, origin, |_| Ok(()))
+    }
+
+    fn initialize_with(
+        path: &Path,
+        origin: State,
+        setup: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>,
+    ) -> Result<Self> {
         let mut db = Connection::open(path)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -70,6 +101,7 @@ impl Store {
                 PRAGMA user_version=2;")?;
             tx.execute("INSERT INTO origin VALUES(1,?1)", [initial])?;
         }
+        setup(&tx)?;
         tx.commit()?;
         Ok(Self { db, origin })
     }
@@ -348,25 +380,123 @@ impl Store {
     // One SQLite read transaction fixes both the event range and the head
     // while another connection may be committing the next tick.
     pub fn recover(&mut self) -> Result<State> {
+        self.recover_with(|_, _| Ok(()))
+    }
+
+    pub fn body_history(&mut self) -> Result<Vec<BodyPoint>> {
+        let mut points = Vec::new();
+        self.recover_with(|state, event| {
+            let State::Body(body) = state else {
+                bail!("E_BODY_REQUIRED")
+            };
+            let turn = match event {
+                Some((_, Delta::Body { turn })) => Some(turn.clone()),
+                None => None,
+                _ => bail!("invalid body history"),
+            };
+            points.push(BodyPoint {
+                state: body.clone(),
+                hash: state.digest(),
+                event: turn,
+            });
+            Ok(())
+        })?;
+        Ok(points)
+    }
+
+    pub fn branch_origin(&self) -> Result<BranchOrigin> {
+        Ok(self.db.query_row(
+            "SELECT source_run, turn, hash FROM lab_origin WHERE singleton=1",
+            [],
+            |r| {
+                Ok(BranchOrigin {
+                    source_run: r.get(0)?,
+                    turn: r.get(1)?,
+                    hash: r.get(2)?,
+                })
+            },
+        )?)
+    }
+
+    pub fn fork_body(
+        &mut self,
+        destination: &Path,
+        source_run: u64,
+        turn: u8,
+        expected: &str,
+    ) -> Result<Self> {
+        ensure!(source_run > 0 && turn < body::TURNS, "E_INVALID_FORK_TURN");
+        let mut prefix = Vec::new();
+        let mut checkpoint = None;
+        self.recover_with(|state, event| {
+            ensure!(matches!(state, State::Body(_)), "E_BODY_REQUIRED");
+            if state.revision() == u64::from(turn) {
+                ensure!(state.digest() == expected, "E_STALE_CHECKPOINT");
+                checkpoint = Some(serde_json::to_string(state)?);
+            }
+            if let Some((entry, _)) = event
+                && entry.revision <= u64::from(turn)
+            {
+                prefix.push((
+                    entry.revision,
+                    entry.before.clone(),
+                    entry.raw.clone(),
+                    entry.after.clone(),
+                    entry.build.clone(),
+                ));
+            }
+            Ok(())
+        })?;
+        let checkpoint = checkpoint.context("E_INVALID_FORK_TURN")?;
+        Self::initialize_with(destination, self.origin.clone(), |tx| {
+            tx.execute_batch(
+                "CREATE TABLE lab_origin(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                 source_run INTEGER NOT NULL, turn INTEGER NOT NULL, hash TEXT NOT NULL);",
+            )?;
+            tx.execute(
+                "INSERT INTO lab_origin VALUES(1,?1,?2,?3)",
+                params![source_run, turn, expected],
+            )?;
+            for (revision, before, raw, after, build) in prefix {
+                tx.execute(
+                    "INSERT INTO event VALUES(?1,?2,?3,?4,?5)",
+                    params![revision, before, raw, after, build],
+                )?;
+            }
+            tx.execute("UPDATE head SET state=?1 WHERE singleton=1", [checkpoint])?;
+            Ok(())
+        })
+    }
+
+    fn recover_with(
+        &mut self,
+        mut visit: impl FnMut(&State, Option<(&SavedEvent, &Delta)>) -> Result<()>,
+    ) -> Result<State> {
         let tx = self.db.transaction()?;
         let mut w = self.origin.clone();
+        visit(&w, None)?;
         {
             let mut statement = tx.prepare(
-                "SELECT revision,before_hash,delta,after_hash FROM event ORDER BY revision",
+                "SELECT revision,before_hash,delta,after_hash,build FROM event ORDER BY revision",
             )?;
             let mut rows = statement.query([])?;
             while let Some(r) = rows.next()? {
-                let rev: u64 = r.get(0)?;
-                ensure!(
-                    w.digest() == r.get::<_, String>(1)?,
-                    "broken event parent at {rev}"
-                );
-                let d: Delta = serde_json::from_str(&r.get::<_, String>(2)?)?;
+                let event = SavedEvent {
+                    revision: r.get(0)?,
+                    before: r.get(1)?,
+                    raw: r.get(2)?,
+                    after: r.get(3)?,
+                    build: r.get(4)?,
+                };
+                let rev = event.revision;
+                ensure!(w.digest() == event.before, "broken event parent at {rev}");
+                let d: Delta = serde_json::from_str(&event.raw)?;
                 w = w.apply(&d)?;
                 ensure!(
-                    w.revision() == rev && w.digest() == r.get::<_, String>(3)?,
+                    w.revision() == rev && w.digest() == event.after,
                     "broken event at {rev}"
                 );
+                visit(&w, Some((&event, &d)))?;
             }
         }
         ensure!(w == read_head(&tx)?, "replay disagrees with saved head");

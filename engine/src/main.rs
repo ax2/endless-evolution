@@ -6,6 +6,7 @@ use endless_evolution::{
 };
 use serde_json::{Value, json};
 use std::{env, path::Path, time::Duration};
+mod lab;
 mod play;
 
 const USAGE: &str = "endless-evolution <save.db> init [ecology|regions [SEED]] | query | step | replay | propose fixed | propose live MODEL | propose recorded TAPE | audit REQUEST | tape REQUEST | event REV | candidate ID | admit ID --authorize";

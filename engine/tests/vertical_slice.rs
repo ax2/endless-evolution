@@ -21,6 +21,115 @@ use std::{
 struct Save(PathBuf);
 
 #[test]
+fn body_branches_inherit_the_exact_prefix_and_diverge_independently() -> Result<()> {
+    use BodyAction::*;
+    let main_save = Save::new();
+    let left_save = Save::new();
+    let right_save = Save::new();
+    let mut main = Store::create_body(&main_save.db())?;
+    for _ in 0..3 {
+        main.play_body_turn(&main.current()?.digest(), Observe)?;
+    }
+    let original = main.current()?;
+    let history = main.body_history()?;
+    let checkpoint = &history[2];
+    assert_eq!(checkpoint.state.turn, 2);
+    assert!(checkpoint.state.bodies[0].shell == 2);
+
+    let mut left = main.fork_body(&left_save.db(), 1, 2, &checkpoint.hash)?;
+    let mut right = main.fork_body(&right_save.db(), 1, 2, &checkpoint.hash)?;
+    assert_eq!(left.branch_origin()?, right.branch_origin()?);
+    assert_eq!(left.branch_origin()?.hash, checkpoint.hash);
+    assert_eq!(left.event(2)?, main.event(2)?);
+    assert_eq!(right.event(2)?, main.event(2)?);
+    assert!(left.event(3).is_err());
+    assert!(right.event(3).is_err());
+    for (target, route) in [
+        (&mut left, [Shelter, Release, Observe, Observe]),
+        (&mut right, [Observe, Repair, Release, Observe]),
+    ] {
+        for choice in route {
+            target.play_body_turn(&target.current()?.digest(), choice)?;
+        }
+    }
+    let left_head = left.current()?;
+    let right_head = right.current()?;
+    assert_ne!(left_head.digest(), right_head.digest());
+    let remaining_work = |state: &State| {
+        let State::Body(body) = state else {
+            panic!("expected body checkpoint")
+        };
+        body.patches
+            .iter()
+            .map(|patch| u16::from(patch.work))
+            .sum::<u16>()
+    };
+    assert_eq!(remaining_work(&left_head), 50);
+    assert_eq!(remaining_work(&right_head), 56);
+    assert_eq!(main.recover()?, original);
+    assert_eq!(
+        left.body_history()?
+            .iter()
+            .find(|p| p.state.goals().offspring)
+            .unwrap()
+            .state
+            .turn,
+        5
+    );
+    assert_eq!(
+        right
+            .body_history()?
+            .iter()
+            .find(|p| p.state.goals().offspring)
+            .unwrap()
+            .state
+            .turn,
+        6
+    );
+    drop((left, right));
+    assert_eq!(Store::open(&left_save.db(), false)?.recover()?, left_head);
+    assert_eq!(Store::open(&right_save.db(), false)?.recover()?, right_head);
+    Ok(())
+}
+
+#[test]
+fn body_fork_rejects_invalid_checkpoint_without_overwriting_history() -> Result<()> {
+    let source_save = Save::new();
+    let fork_save = Save::new();
+    let mut source = Store::create_body(&source_save.db())?;
+    let initial = source.current()?;
+    let one = source.play_body_turn(&initial.digest(), BodyAction::Observe)?;
+    assert!(
+        source
+            .fork_body(&fork_save.db(), 1, 1, &initial.digest())
+            .is_err()
+    );
+    assert!(
+        source
+            .fork_body(&fork_save.db(), 1, 2, &one.digest())
+            .is_err()
+    );
+    assert!(!fork_save.db().exists());
+    let fork = source.fork_body(&fork_save.db(), 1, 1, &one.digest())?;
+    assert!(
+        source
+            .fork_body(&fork_save.db(), 1, 0, &initial.digest())
+            .is_err()
+    );
+    assert_eq!(fork.current()?, one);
+    let raw = Connection::open(source_save.db())?;
+    raw.execute("UPDATE event SET after_hash='changed' WHERE revision=1", [])?;
+    let other = Save::new();
+    assert!(
+        source
+            .fork_body(&other.db(), 1, 0, &initial.digest())
+            .is_err()
+    );
+    assert!(!other.db().exists());
+    Ok(())
+}
+
+#[test]
 fn body_develops_a_supply_chain_and_shelters_before_the_tide() -> Result<()> {
     use BodyAction::*;
     let save = Save::new();
