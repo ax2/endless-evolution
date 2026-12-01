@@ -1,0 +1,355 @@
+use anyhow::{Result, bail};
+use endless_evolution::{
+    gateway::{self, Fixed, Ollama, Provider, Recording, Tape},
+    store::Store,
+    validation,
+    world::{Snapshot, genome, hash},
+};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+
+struct Save(PathBuf);
+impl Save {
+    fn new() -> Self {
+        static ID: AtomicU64 = AtomicU64::new(0);
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "pool-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+    fn db(&self) -> PathBuf {
+        self.0.join("world.db")
+    }
+}
+impl Drop for Save {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn registration_commit_and_recovery() -> Result<()> {
+    let s = Save::new();
+    let mut db = Store::create(&s.db())?;
+    let a = db.propose(&Fixed)?;
+    assert_eq!(a["mode"], "offline_fixture");
+    assert_eq!(a["experiment"]["control_gain"], "2");
+    assert_eq!(a["experiment"]["treatment_gain"], "6");
+    let id = a["candidate"].as_str().unwrap();
+    assert_eq!(db.candidate(id)?["state"], "registered");
+    assert_eq!(db.propose(&Fixed)?["duplicate"], true);
+    assert!(db.admit(id, false).is_err());
+    assert_eq!(db.snapshot()?, Snapshot::genesis());
+    assert_eq!(db.admit(id, true)?, 1);
+    assert_eq!(db.admit(id, true)?, 1);
+    assert_eq!(db.candidate(id)?["state"], "admitted");
+    let w = db.step()?;
+    assert_eq!(
+        (w.pool, w.biomass, w.spent, w.uptake_rate, w.revision),
+        (7, 3, 2, 3, 2)
+    );
+    let sql = Connection::open(s.db())?;
+    let delta: String =
+        sql.query_row("SELECT delta FROM event WHERE revision=1", [], |r| r.get(0))?;
+    let delta: Value = serde_json::from_str(&delta)?;
+    assert_eq!(delta["parent"], genome(1));
+    assert_eq!(delta["child"], genome(3));
+    drop(db);
+    let mut loaded = Store::open(&s.db(), false)?;
+    assert_eq!(loaded.replay()?, w);
+    assert!(loaded.step().is_err());
+    Ok(())
+}
+
+#[test]
+fn delayed_response_cannot_overwrite_a_tick_from_another_session() -> Result<()> {
+    struct SlowProposal(PathBuf);
+    impl Provider for SlowProposal {
+        fn mode(&self) -> &'static str {
+            "offline_fixture"
+        }
+        fn fetch(&self, w: &Snapshot, p: &str) -> Result<Tape> {
+            Store::open(&self.0, true)?.step()?;
+            Fixed.fetch(w, p)
+        }
+    }
+    let s = Save::new();
+    let mut db = Store::create(&s.db())?;
+    let audit = db.propose(&SlowProposal(s.db()))?;
+    assert_eq!(audit["candidate_state"], "expired");
+    assert_eq!(audit["request_state"], "completed");
+    assert_eq!(audit["error"], "E_EXPIRED");
+    assert_eq!(db.replay()?.pool, 11);
+    Ok(())
+}
+
+#[test]
+fn transient_timeout_retries_the_same_request_with_a_bound() -> Result<()> {
+    use std::cell::Cell;
+    struct Flaky(Cell<u8>);
+    impl Provider for Flaky {
+        fn mode(&self) -> &'static str {
+            "offline_fixture"
+        }
+        fn fetch(&self, w: &Snapshot, p: &str) -> Result<Tape> {
+            let n = self.0.get();
+            self.0.set(n + 1);
+            if n == 0 {
+                bail!("E_TIMEOUT");
+            }
+            Fixed.fetch(w, p)
+        }
+    }
+    let s = Save::new();
+    let mut db = Store::create(&s.db())?;
+    let audit = db.propose(&Flaky(Cell::new(0)))?;
+    assert_eq!(audit["request_id"], 1);
+    assert_eq!(audit["attempt"], 2);
+    assert_eq!(audit["prior_attempt"]["status"], "timed_out");
+    assert_eq!(db.audit(1)?, audit);
+    assert!(db.audit(2).is_err());
+    assert_eq!(db.snapshot()?, Snapshot::genesis());
+    Ok(())
+}
+
+#[test]
+fn recorded_response_preserves_bytes_and_requires_its_bound_prompt() -> Result<()> {
+    let s = Save::new();
+    let mut db = Store::create(&s.db())?;
+    let a = db.propose(&Fixed)?;
+    let tape = db.tape(1)?;
+    assert_eq!(hash(&tape.raw), a["response_hash"]);
+    let file = s.0.join("tape.json");
+    fs::write(&file, serde_json::to_vec(&tape)?)?;
+    let r = db.propose(&Recording(file.clone()))?;
+    assert_eq!(r["mode"], "recorded_response");
+    assert_eq!(r["provider"], "fixture");
+    assert_eq!(r["duplicate"], true);
+    assert_eq!(r["candidate"], a["candidate"]);
+    db.step()?;
+    assert_eq!(db.propose(&Recording(file.clone()))?["error"], "E_EXPIRED");
+    let w = Snapshot::genesis();
+    let mut bad = tape;
+    bad.raw.push(' ');
+    fs::write(&file, serde_json::to_vec(&bad)?)?;
+    assert_eq!(
+        Recording(file)
+            .fetch(&w, &gateway::prompt(&w))
+            .unwrap_err()
+            .to_string(),
+        "E_TAPE_HASH"
+    );
+    Ok(())
+}
+
+#[test]
+fn stale_and_unfunded_edits_never_partially_apply() -> Result<()> {
+    let s = Save::new();
+    let mut db = Store::create(&s.db())?;
+    let a = db.propose(&Fixed)?;
+    let id = a["candidate"].as_str().unwrap();
+    let w = db.step()?;
+    assert_eq!(db.admit(id, true).unwrap_err().to_string(), "E_EXPIRED");
+    assert_eq!(db.candidate(id)?["state"], "expired");
+    assert_eq!(db.snapshot()?, w);
+    for _ in 0..10 {
+        db.step()?;
+    }
+    let a = db.propose(&Fixed)?;
+    let last = db.snapshot()?;
+    assert_eq!(last.pool, 1);
+    assert_eq!(
+        db.admit(a["candidate"].as_str().unwrap(), true)
+            .unwrap_err()
+            .to_string(),
+        "insufficient pool"
+    );
+    assert_eq!(db.replay()?, last);
+    Ok(())
+}
+
+#[test]
+fn failed_persistence_rolls_back_and_tampered_history_is_detected() -> Result<()> {
+    let s = Save::new();
+    let mut db = Store::create(&s.db())?;
+    let sql = Connection::open(s.db())?;
+    sql.execute_batch("CREATE TRIGGER abort_update BEFORE UPDATE ON head BEGIN SELECT RAISE(ABORT,'disk failure injection'); END;")?;
+    assert!(db.step().is_err());
+    assert_eq!(db.replay()?, Snapshot::genesis());
+    sql.execute_batch("DROP TRIGGER abort_update")?;
+    db.step()?;
+    sql.execute("UPDATE event SET after_hash='broken'", [])?;
+    assert!(db.replay().is_err());
+    Ok(())
+}
+
+#[test]
+fn concurrent_commits_return_one_admission_receipt() -> Result<()> {
+    let s = Save::new();
+    let mut db = Store::create(&s.db())?;
+    let a = db.propose(&Fixed)?;
+    let id = a["candidate"].as_str().unwrap();
+    std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for _ in 0..2 {
+            workers.push(scope.spawn(|| Store::open(&s.db(), true)?.admit(id, true)));
+        }
+        for worker in workers {
+            assert_eq!(worker.join().unwrap().unwrap(), 1);
+        }
+    });
+    assert_eq!(db.replay()?.pool, 10);
+    Ok(())
+}
+
+#[test]
+fn handoff_proposal_oracles() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../design/fixtures/cases");
+    for i in 1..=16 {
+        let case: Value = serde_json::from_slice(&fs::read(root.join(format!("AI-{i:02}.json")))?)?;
+        let input = &case["inputs"];
+        let expected = &case["expected"];
+        let result = validation::proposal(&input["payload"], &input["context"]);
+        if let Some(code) = expected["error_code"].as_str() {
+            assert!(
+                result.unwrap_err().to_string().starts_with(code),
+                "AI-{i:02}"
+            );
+        } else {
+            assert_eq!(
+                result?,
+                expected["result_subset"]["admission"].as_str().unwrap()
+            );
+        }
+    }
+    Ok(())
+}
+
+struct Response(&'static str);
+impl Provider for Response {
+    fn mode(&self) -> &'static str {
+        "offline_fixture"
+    }
+    fn fetch(&self, w: &Snapshot, p: &str) -> Result<Tape> {
+        if self.0 == "timeout" {
+            bail!("E_TIMEOUT");
+        }
+        let tape = Fixed.fetch(w, p)?;
+        let mut raw: Value = serde_json::from_str(&tape.raw)?;
+        let mut c: Value = serde_json::from_str(raw["message"]["content"].as_str().unwrap())?;
+        match self.0 {
+            "operator" => c["body"]["operator_id"] = json!("arbitrary"),
+            "ref" => c["source_refs"] = json!(["secret.unknown"]),
+            "metadata" => c["request_id"] = json!(9),
+            "budget" => raw["eval_count"] = json!(513),
+            "refused" => raw["done_reason"] = json!("refused"),
+            "incomplete" => raw["done"] = json!(false),
+            "none" | "dup" => {}
+            _ => bail!("bad fixture"),
+        }
+        raw["message"]["content"] = json!(match self.0 {
+            "none" => "null".into(),
+            "dup" =>
+                c.to_string()
+                    .replacen("\"kind\":", "\"kind\":\"mutation_candidate\",\"kind\":", 1),
+            _ => c.to_string(),
+        });
+        Ok(Tape::new("fixture", p, raw.to_string()))
+    }
+}
+#[test]
+fn request_failure_is_distinct_from_candidate_rejection() -> Result<()> {
+    let s = Save::new();
+    let mut db = Store::create(&s.db())?;
+    for (case, status, code) in [
+        ("timeout", "timed_out", "E_TIMEOUT"),
+        ("budget", "incomplete", "E_BUDGET"),
+        ("refused", "refused", "E_REFUSED"),
+        ("incomplete", "incomplete", "E_INCOMPLETE"),
+        ("operator", "completed", "E_UNREGISTERED_OPERATOR"),
+        ("ref", "completed", "E_UNKNOWN_SOURCE"),
+        ("metadata", "completed", "E_SCHEMA"),
+        ("dup", "completed", "E_SCHEMA"),
+    ] {
+        let a = db.propose(&Response(case))?;
+        assert_eq!(a["request_state"], status);
+        assert_eq!(a["error"], code);
+        if status == "completed" {
+            assert_eq!(a["candidate_state"], "rejected");
+        }
+        assert_eq!(db.snapshot()?, Snapshot::genesis());
+    }
+    let no = db.propose(&Response("none"))?;
+    assert_eq!(no["request_state"], "completed");
+    assert!(no.get("candidate").is_none());
+    let w = db.snapshot()?;
+    let p = gateway::prompt(&w);
+    let tape = Fixed.fetch(&w, &p)?;
+    let received = gateway::receive(&tape, &p)?;
+    assert!(
+        matches!(gateway::evaluate(&w,&tape,&received,false),Err(e) if e.to_string()=="E_KNOWLEDGE")
+    );
+    Ok(())
+}
+
+#[test]
+fn adapter_posts_structured_task_to_a_loopback_test_server() -> Result<()> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let port = listener.local_addr()?.port();
+    let w = Snapshot::genesis();
+    let p = gateway::prompt(&w);
+    let expected = Fixed.fetch(&w, &p)?.raw;
+    let raw = expected.clone();
+    let thread = std::thread::spawn(move || -> Result<()> {
+        let (mut client, _) = listener.accept()?;
+        client.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut reader = BufReader::new(&client);
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        assert!(line.starts_with("POST /api/chat "));
+        let mut len = None;
+        loop {
+            line.clear();
+            reader.read_line(&mut line)?;
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                len = Some(n.trim().parse::<usize>()?);
+            }
+        }
+        let mut buf = vec![0; len.unwrap()];
+        reader.read_exact(&mut buf)?;
+        let request: Value = serde_json::from_slice(&buf)?;
+        assert_eq!(request["model"], "mock.pool");
+        assert_eq!(request["stream"], false);
+        assert!(request["format"].is_object());
+        write!(
+            client,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            raw.len(),
+            raw
+        )?;
+        Ok(())
+    });
+    let tape = Ollama {
+        model: "mock.pool".into(),
+        port,
+        timeout: Duration::from_secs(5),
+    }
+    .fetch(&w, &p)?;
+    thread.join().unwrap()?;
+    assert_eq!(tape.raw, expected);
+    assert_eq!(tape.response_hash, hash(expected));
+    Ok(())
+}

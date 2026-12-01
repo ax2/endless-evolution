@@ -1,0 +1,267 @@
+use crate::world::{self, BRANCH, RULES, Snapshot, WORLD, genome, hash};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
+
+const LIMIT: u64 = 64 * 1024;
+const TOKENS: u64 = 512;
+const SCHEMA: &str = include_str!("../../design/specs/llm_proposal.schema.json");
+static ENVELOPE: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
+    jsonschema::validator_for(&serde_json::from_str(SCHEMA).unwrap()).expect("bundled schema")
+});
+
+pub fn validate_envelope(value: &Value) -> Result<()> {
+    ENVELOPE
+        .validate(value)
+        .map_err(|err| anyhow::anyhow!("E_SCHEMA at {}", err.instance_path))
+}
+
+fn task_schema() -> Value {
+    let full: Value = serde_json::from_str(SCHEMA).unwrap();
+    json!({"type":"object", "additionalProperties":false,
+        "properties":{"kind":{"const":"mutation_candidate"},"science_tier":full["properties"]["science_tier"],
+            "source_refs":full["properties"]["provenance"]["properties"]["source_refs"],
+            "body":full["allOf"][0]["then"]["properties"]["body"]},
+        "required":["kind","science_tier","source_refs","body"]})
+}
+
+pub fn prompt(w: &Snapshot) -> String {
+    json!({"task":"Propose one edit for an abstract game token. Choose a different uptake_rate in 1..4. Cite snapshot.pool. Return just the candidate JSON.",
+        "world":WORLD, "branch":BRANCH, "rules":hash(RULES),"snapshot":w.digest(),
+        "source_refs":["snapshot.pool"],"known_operator":"adjust_uptake.v1","op":"set_parameter",
+        "target":"uptake_rate","parent_genome_hash":genome(w.uptake_rate),
+        "rate":w.uptake_rate,"pool":w.pool.to_string(),"schema":task_schema()}).to_string()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tape {
+    pub provider: String,
+    pub input_hash: String,
+    pub response_hash: String,
+    pub raw: String,
+}
+
+// The tape contains the exact UTF-8 provider reply, including its transport
+// envelope. Parsing the model-generated message is a separate trust boundary.
+impl Tape {
+    pub fn new(provider: &str, prompt: &str, raw: String) -> Self {
+        Self {
+            provider: provider.into(),
+            input_hash: hash(prompt),
+            response_hash: hash(&raw),
+            raw,
+        }
+    }
+    fn check(&self, prompt: &str) -> Result<()> {
+        ensure!(self.raw.len() as u64 <= LIMIT, "E_BUDGET");
+        ensure!(self.input_hash == hash(prompt), "E_EXPIRED");
+        ensure!(self.response_hash == hash(&self.raw), "E_TAPE_HASH");
+        Ok(())
+    }
+}
+
+pub trait Provider {
+    fn mode(&self) -> &'static str;
+    fn fetch(&self, w: &Snapshot, prompt: &str) -> Result<Tape>;
+}
+
+pub struct Fixed;
+impl Provider for Fixed {
+    fn mode(&self) -> &'static str {
+        "offline_fixture"
+    }
+    fn fetch(&self, w: &Snapshot, p: &str) -> Result<Tape> {
+        let rate = if w.uptake_rate == 3 { 2 } else { 3 };
+        let content = json!({"kind":"mutation_candidate","science_tier":"fictional","source_refs":["snapshot.pool"],
+            "body":{"parent_genome_hash":genome(w.uptake_rate),"operator_id":"adjust_uptake.v1",
+            "edits":[{"op":"set_parameter","target":"uptake_rate","value":rate}]}}).to_string();
+        Ok(Tape::new(
+            "fixture",
+            p,
+            json!({"model":"fixture.pool","done":true,"done_reason":"stop",
+            "message":{"content":content},"eval_count":0,"prompt_eval_count":0})
+            .to_string(),
+        ))
+    }
+}
+
+pub struct Recording(pub PathBuf);
+impl Provider for Recording {
+    fn mode(&self) -> &'static str {
+        "recorded_response"
+    }
+    fn fetch(&self, _: &Snapshot, p: &str) -> Result<Tape> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(&self.0)?
+            .take(4 * LIMIT + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(bytes.len() as u64 <= 4 * LIMIT, "E_BUDGET");
+        let tape: Tape = serde_json::from_slice(&bytes)?;
+        tape.check(p)?;
+        Ok(tape)
+    }
+}
+
+pub struct Ollama {
+    pub model: String,
+    pub port: u16,
+    pub timeout: Duration,
+}
+impl Provider for Ollama {
+    fn mode(&self) -> &'static str {
+        "live_model"
+    }
+    fn fetch(&self, _: &Snapshot, p: &str) -> Result<Tape> {
+        let payload = json!({"model":self.model,"stream":false,"format":task_schema(),
+            "options":{"num_predict":TOKENS,"temperature":0},
+            "messages":[{"role":"user","content":p}]});
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(self.timeout))
+            .proxy(None)
+            .max_redirects(0)
+            .build()
+            .new_agent();
+        let started = Instant::now();
+        let raw = (|| -> std::result::Result<Vec<u8>, ureq::Error> {
+            agent
+                .post(format!("http://127.0.0.1:{}/api/chat", self.port))
+                .header("Content-Type", "application/json")
+                .send(payload.to_string())?
+                .body_mut()
+                .with_config()
+                .limit(LIMIT)
+                .read_to_vec()
+        })()
+        .map_err(|e| match e {
+            ureq::Error::Timeout(_) => anyhow::anyhow!("E_TIMEOUT"),
+            ureq::Error::BodyExceedsLimit(_) => anyhow::anyhow!("E_BUDGET"),
+            _ => anyhow::anyhow!("E_PROVIDER: {e}"),
+        })?;
+        ensure!(started.elapsed() <= self.timeout, "E_TIMEOUT");
+        Ok(Tape::new("ollama", p, String::from_utf8(raw)?))
+    }
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    model: String,
+    done: bool,
+    done_reason: Option<String>,
+    message: Message,
+    eval_count: Option<u64>,
+    prompt_eval_count: Option<u64>,
+}
+#[derive(Deserialize)]
+struct Message {
+    content: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Candidate {
+    kind: String,
+    science_tier: String,
+    source_refs: Vec<String>,
+    body: Body,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Body {
+    parent_genome_hash: String,
+    operator_id: String,
+    edits: Vec<Edit>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    op: String,
+    target: String,
+    value: i64,
+}
+
+pub struct Received {
+    pub model: String,
+    pub tokens_in: Option<u64>,
+    pub tokens_out: Option<u64>,
+    pub content: String,
+}
+pub fn receive(tape: &Tape, p: &str) -> Result<Received> {
+    tape.check(p)?;
+    let r: Reply = serde_json::from_str(&tape.raw).context("E_PROVIDER_FORMAT")?;
+    ensure!(r.eval_count.unwrap_or_default() <= TOKENS, "E_BUDGET");
+    ensure!(
+        r.done && r.done_reason.as_deref() != Some("length"),
+        "E_INCOMPLETE"
+    );
+    if r.done_reason.as_deref() == Some("refused") {
+        bail!("E_REFUSED");
+    }
+    ensure!(!r.model.trim().is_empty(), "E_PROVIDER_MODEL");
+    Ok(Received {
+        model: r.model,
+        tokens_in: r.prompt_eval_count,
+        tokens_out: r.eval_count,
+        content: r.message.content,
+    })
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Registered {
+    pub id: String,
+    pub rate: u8,
+    pub envelope: Value,
+    pub experiment: world::Experiment,
+}
+
+pub fn evaluate(w: &Snapshot, tape: &Tape, reply: &Received, known: bool) -> Result<Registered> {
+    let c: Candidate = serde_json::from_str(&reply.content).context("E_SCHEMA")?;
+    let id = format!(
+        "proposal.{}",
+        hash(serde_json::to_vec(&(
+            w.digest(),
+            &c.body,
+            "two_ticks.v1",
+            world::BUILD
+        ))?)
+    );
+    let model = if reply.model.len() <= 96
+        && reply.model.starts_with(|c: char| c.is_ascii_alphabetic())
+        && reply
+            .model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+    {
+        reply.model.clone()
+    } else {
+        format!("model.{}", hash(&reply.model))
+    };
+    let envelope = json!({"schema_version":"ee.v4.contracts.1","proposal_id":id,"kind":c.kind,
+        "world_id":WORLD,"branch_id":BRANCH,"ruleset_hash":hash(RULES),"snapshot_revision":w.revision,
+        "snapshot_hash":w.digest(),"science_tier":c.science_tier,"provenance":{"origin":"llm","model_id":model,
+        "prompt_hash":tape.input_hash,"response_hash":tape.response_hash,"source_refs":c.source_refs},"body":c.body});
+    let context = json!({"world_id":WORLD,"branch_id":BRANCH,"ruleset_hash":hash(RULES),
+        "snapshot_revision":w.revision,"snapshot_hash":w.digest(),"source_refs":["snapshot.pool"],
+        "genome_hashes":[genome(w.uptake_rate)],
+        "operators":{"adjust_uptake.v1":{"parameter_bounds":{"uptake_rate":[1,4]}}}});
+    crate::validation::proposal(&envelope, &context)?;
+    ensure!(c.kind == "mutation_candidate", "E_KIND");
+    ensure!(known, "E_KNOWLEDGE");
+    // Only one parameter is registered. The context check rejects extra
+    // targets and duplicate edits; the envelope schema requires at least one.
+    let e = &c.body.edits[0];
+    let rate = e.value as u8;
+    let experiment = world::experiment(w, rate)?;
+    Ok(Registered {
+        id,
+        rate,
+        envelope,
+        experiment,
+    })
+}

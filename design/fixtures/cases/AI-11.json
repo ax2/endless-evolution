@@ -1,0 +1,78 @@
+{
+  "case_id": "AI-11",
+  "title": "grounded event ids do not prove generated prose",
+  "operation": "proposal",
+  "inputs": {
+    "payload": {
+      "schema_version": "ee.v4.contracts.1",
+      "proposal_id": "proposal.uptake",
+      "kind": "explanation",
+      "world_id": "world.demo",
+      "branch_id": "branch.natural",
+      "ruleset_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "snapshot_revision": 7,
+      "snapshot_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "science_tier": "plausible",
+      "provenance": {
+        "origin": "llm",
+        "model_id": "fixture.model",
+        "prompt_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "response_hash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "source_refs": [
+          "snapshot.demo",
+          "event.resource_pulse"
+        ]
+      },
+      "body": {
+        "event_refs": [
+          "event.resource_pulse"
+        ],
+        "text": "资源投放事件已记录；生态后果仍需观察。"
+      }
+    },
+    "context": {
+      "world_id": "world.demo",
+      "branch_id": "branch.natural",
+      "ruleset_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "snapshot_revision": 7,
+      "snapshot_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "source_refs": [
+        "snapshot.demo",
+        "event.resource_pulse"
+      ],
+      "genome_hashes": [
+        "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ],
+      "operators": {
+        "adjust_uptake.v1": {
+          "parameter_bounds": {
+            "uptake_rate": [
+              0,
+              4
+            ],
+            "membrane_cost": [
+              0,
+              3
+            ]
+          }
+        }
+      },
+      "event_refs": [
+        "event.resource_pulse"
+      ],
+      "intervention_targets": [
+        "region.hotpool"
+      ],
+      "allowed_interventions": [
+        "set_light",
+        "resource_transfer"
+      ]
+    }
+  },
+  "expected": {
+    "result_subset": {
+      "admission": "text_requires_evidence_review",
+      "science_verified": false
+    }
+  }
+}

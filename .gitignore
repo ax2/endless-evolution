@@ -1,0 +1,24 @@
+/target/
+/.workbuddy/
+/_handoff_v35/
+/Endless_Evolution_Review_and_Implementation_Plan.md
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+.env
+__pycache__/
+# The full handoff is local. Publish only the engine boundary, wire schema,
+# and the 16 proposal oracles consumed by the Rust build and test suite.
+/design/*
+!/design/contracts/
+/design/contracts/*
+!/design/contracts/core_contract.rs
+!/design/specs/
+/design/specs/*
+!/design/specs/llm_proposal.schema.json
+!/design/fixtures/
+/design/fixtures/*
+!/design/fixtures/cases/
+/design/fixtures/cases/*
+!/design/fixtures/cases/AI-??.json

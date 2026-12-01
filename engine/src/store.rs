@@ -1,0 +1,299 @@
+use crate::gateway::{self, Provider, Registered, Tape};
+use crate::world::{BUILD, Delta, RULES, Snapshot, genome, hash};
+use anyhow::{Context, Result, bail, ensure};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+
+const SCHEMA: &str = "
+ CREATE TABLE head(singleton INTEGER PRIMARY KEY CHECK(singleton=1), state TEXT NOT NULL, rules TEXT NOT NULL);
+ CREATE TABLE event(revision INTEGER PRIMARY KEY, before_hash TEXT NOT NULL, delta TEXT NOT NULL,
+                    after_hash TEXT NOT NULL, build TEXT NOT NULL);
+ CREATE TABLE request(id INTEGER PRIMARY KEY, mode TEXT NOT NULL, binding TEXT NOT NULL,
+                    status TEXT NOT NULL, tape TEXT, audit TEXT);
+ CREATE TABLE candidate(id TEXT PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES request(id),
+                    state TEXT NOT NULL, record TEXT NOT NULL, admitted_revision INTEGER);
+ PRAGMA user_version=1;";
+
+pub struct Store {
+    db: Connection,
+}
+
+impl Store {
+    pub fn create(path: &Path) -> Result<Self> {
+        let mut db = Connection::open(path)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        ensure!(version == 0, "save already initialized");
+        let tables: i64 = tx.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table'",
+            [],
+            |r| r.get(0),
+        )?;
+        ensure!(tables == 0, "target contains an existing database");
+        tx.execute_batch(SCHEMA)?;
+        tx.execute(
+            "INSERT INTO head VALUES(1,?1,?2)",
+            params![serde_json::to_string(&Snapshot::genesis())?, hash(RULES)],
+        )?;
+        tx.commit()?;
+        Ok(Self { db })
+    }
+
+    pub fn open(path: &Path, writable: bool) -> Result<Self> {
+        let flags = if writable {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        };
+        let db = Connection::open_with_flags(path, flags)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        ensure!(version == 1, "unsupported save version");
+        let rules: String =
+            db.query_row("SELECT rules FROM head WHERE singleton=1", [], |r| r.get(0))?;
+        ensure!(rules == hash(RULES), "rules mismatch");
+        Ok(Self { db })
+    }
+
+    pub fn snapshot(&self) -> Result<Snapshot> {
+        read_head(&self.db)
+    }
+
+    // Never retain a database transaction across a provider call.
+    pub fn propose(&mut self, provider: &dyn Provider) -> Result<Value> {
+        let w = self.snapshot()?;
+        let p = gateway::prompt(&w);
+        self.db.execute(
+            "INSERT INTO request(mode,binding,status) VALUES(?1,?2,'dispatched')",
+            params![provider.mode(), w.digest()],
+        )?;
+        let request = self.db.last_insert_rowid();
+        let started = Instant::now();
+        let mut fetched = provider.fetch(&w, &p);
+        let mut attempt = 1;
+        let mut prior_attempt = None;
+        if fetched
+            .as_ref()
+            .is_err_and(|e| e.to_string() == "E_TIMEOUT")
+            && self.snapshot()? == w
+        {
+            prior_attempt = Some(json!({"attempt":1,"status":"timed_out",
+                "latency_ms":started.elapsed().as_millis() as u64}));
+            attempt = 2;
+            fetched = provider.fetch(&w, &p);
+        }
+        let latency_ms = started.elapsed().as_millis() as u64;
+        let mut audit = json!({"request_id":request,"attempt":attempt,"mode":provider.mode(),"prompt_hash":hash(&p),
+            "build":BUILD,"snapshot":w.digest(),"latency_ms":latency_ms});
+        if let Some(prior) = prior_attempt {
+            audit["prior_attempt"] = prior;
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut saved_tape = None;
+        let mut request_state = "incomplete";
+        let result = (|| -> Result<()> {
+            let tape = fetched?;
+            saved_tape = Some(serde_json::to_string(&tape)?);
+            audit["provider"] = json!(tape.provider);
+            audit["response_hash"] = json!(tape.response_hash);
+            let reply = gateway::receive(&tape, &p)?;
+            request_state = "completed";
+            audit["model"] = json!(reply.model);
+            audit["tokens_in"] = json!(reply.tokens_in);
+            audit["tokens_out"] = json!(reply.tokens_out);
+            if reply.content.trim() == "null" {
+                return Ok(());
+            }
+            audit["candidate_state"] = json!("rejected");
+            if read_head(&tx)? != w {
+                audit["candidate_state"] = json!("expired");
+                bail!("E_EXPIRED");
+            }
+            let registered = gateway::evaluate(&w, &tape, &reply, true)?;
+            let added = tx.execute(
+                "INSERT INTO candidate(id,request_id,state,record) VALUES(?1,?2,'registered',?3)
+                ON CONFLICT(id) DO NOTHING",
+                params![registered.id, request, serde_json::to_string(&registered)?],
+            )?;
+            audit["candidate"] = json!(registered.id);
+            audit["candidate_state"] = json!("registered");
+            audit["duplicate"] = json!(added == 0);
+            audit["experiment"] = json!(registered.experiment);
+            Ok(())
+        })();
+        if let Err(e) = result {
+            // Database failures must roll back the entire candidate registration.
+            if e.downcast_ref::<rusqlite::Error>().is_some() {
+                return Err(e);
+            }
+            let reason = e.to_string();
+            if reason == "E_TIMEOUT" {
+                request_state = "timed_out";
+            }
+            if reason == "E_REFUSED" {
+                request_state = "refused";
+            }
+            audit["error"] = json!(reason);
+        }
+        audit["request_state"] = json!(request_state);
+        tx.execute(
+            "UPDATE request SET status=?1,tape=?2,audit=?3 WHERE id=?4",
+            params![request_state, saved_tape, audit.to_string(), request],
+        )?;
+        tx.commit()?;
+        Ok(audit)
+    }
+
+    pub fn tape(&self, request: i64) -> Result<Tape> {
+        let text: Option<String> =
+            self.db
+                .query_row("SELECT tape FROM request WHERE id=?1", [request], |r| {
+                    r.get(0)
+                })?;
+        Ok(serde_json::from_str(
+            &text.context("request has no response")?,
+        )?)
+    }
+
+    pub fn audit(&self, id: i64) -> Result<Value> {
+        let (status, data): (String, Option<String>) =
+            self.db
+                .query_row("SELECT status,audit FROM request WHERE id=?1", [id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+        match data {
+            Some(s) => Ok(serde_json::from_str(&s)?),
+            None => Ok(json!({"request_id":id,"request_state":status})),
+        }
+    }
+
+    pub fn candidate(&self, id: &str) -> Result<Value> {
+        let (state, record): (String, String) = self.db.query_row(
+            "SELECT state,record FROM candidate WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(json!({"state":state,"record":serde_json::from_str::<Value>(&record)?}))
+    }
+
+    pub fn event(&self, revision: u64) -> Result<Value> {
+        let (before, after, delta, build): (String, String, String, String) = self.db.query_row(
+            "SELECT before_hash,after_hash,delta,build FROM event WHERE revision=?1",
+            [revision],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        Ok(
+            json!({"revision":revision,"before":before,"after":after,"build":build,
+            "delta":serde_json::from_str::<Value>(&delta)?}),
+        )
+    }
+
+    pub fn step(&mut self) -> Result<Snapshot> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before = read_head(&tx)?;
+        let next = commit(&tx, &before, &before.tick())?;
+        tx.commit()?;
+        Ok(next)
+    }
+
+    pub fn admit(&mut self, id: &str, player_authorized: bool) -> Result<u64> {
+        ensure!(player_authorized, "E_AUTHORIZATION");
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row: Option<(String, String, Option<u64>)> = tx
+            .query_row(
+                "SELECT record,state,admitted_revision FROM candidate WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let (record, state, previous) = row.context("E_UNKNOWN_CANDIDATE")?;
+        if let Some(revision) = previous {
+            return Ok(revision);
+        }
+        let entry: Registered = serde_json::from_str(&record)?;
+        let before = read_head(&tx)?;
+        if state != "registered" || entry.experiment.snapshot != before.digest() {
+            tx.execute("UPDATE candidate SET state='expired' WHERE id=?1", [id])?;
+            tx.commit()?;
+            bail!("E_EXPIRED");
+        }
+        ensure!(entry.experiment.build == BUILD, "E_BUILD_MISMATCH");
+        let delta = Delta::Edit {
+            amount: 2,
+            parent: genome(before.uptake_rate),
+            child: genome(entry.rate),
+            rate: entry.rate,
+            candidate: id.into(),
+            grant: "local-player.engineer.v1".into(),
+        };
+        let after = commit(&tx, &before, &delta)?;
+        tx.execute(
+            "UPDATE candidate SET state='admitted', admitted_revision=?1 WHERE id=?2",
+            params![after.revision, id],
+        )?;
+        tx.commit()?;
+        Ok(after.revision)
+    }
+
+    // One SQLite read transaction fixes both the event range and the head
+    // while another connection may be committing the next tick.
+    pub fn replay(&mut self) -> Result<Snapshot> {
+        let tx = self.db.transaction()?;
+        let mut w = Snapshot::genesis();
+        {
+            let mut statement = tx.prepare(
+                "SELECT revision,before_hash,delta,after_hash FROM event ORDER BY revision",
+            )?;
+            let mut rows = statement.query([])?;
+            while let Some(r) = rows.next()? {
+                let rev: u64 = r.get(0)?;
+                ensure!(
+                    w.digest() == r.get::<_, String>(1)?,
+                    "broken event parent at {rev}"
+                );
+                let d: Delta = serde_json::from_str(&r.get::<_, String>(2)?)?;
+                w = w.apply(&d)?;
+                ensure!(
+                    w.revision == rev && w.digest() == r.get::<_, String>(3)?,
+                    "broken event at {rev}"
+                );
+            }
+        }
+        ensure!(w == read_head(&tx)?, "replay disagrees with saved head");
+        Ok(w)
+    }
+}
+
+fn read_head(db: &Connection) -> Result<Snapshot> {
+    let text: String =
+        db.query_row("SELECT state FROM head WHERE singleton=1", [], |r| r.get(0))?;
+    Ok(serde_json::from_str(&text)?)
+}
+fn commit(tx: &rusqlite::Transaction<'_>, before: &Snapshot, delta: &Delta) -> Result<Snapshot> {
+    let after = before.apply(delta)?;
+    tx.execute(
+        "INSERT INTO event VALUES(?1,?2,?3,?4,?5)",
+        params![
+            after.revision,
+            before.digest(),
+            serde_json::to_string(delta)?,
+            after.digest(),
+            BUILD
+        ],
+    )?;
+    tx.execute(
+        "UPDATE head SET state=?1 WHERE singleton=1",
+        [serde_json::to_string(&after)?],
+    )?;
+    Ok(after)
+}

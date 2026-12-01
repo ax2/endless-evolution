@@ -1,0 +1,80 @@
+{
+  "case_id": "AI-06",
+  "title": "unregistered natural mutation operator rejected",
+  "operation": "proposal",
+  "inputs": {
+    "payload": {
+      "schema_version": "ee.v4.contracts.1",
+      "proposal_id": "proposal.uptake",
+      "kind": "mutation_candidate",
+      "world_id": "world.demo",
+      "branch_id": "branch.natural",
+      "ruleset_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "snapshot_revision": 7,
+      "snapshot_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "science_tier": "plausible",
+      "provenance": {
+        "origin": "llm",
+        "model_id": "fixture.model",
+        "prompt_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "response_hash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "source_refs": [
+          "snapshot.demo",
+          "event.resource_pulse"
+        ]
+      },
+      "body": {
+        "parent_genome_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "operator_id": "invented.unbounded",
+        "edits": [
+          {
+            "op": "set_parameter",
+            "target": "uptake_rate",
+            "value": 3
+          }
+        ]
+      }
+    },
+    "context": {
+      "world_id": "world.demo",
+      "branch_id": "branch.natural",
+      "ruleset_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "snapshot_revision": 7,
+      "snapshot_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "source_refs": [
+        "snapshot.demo",
+        "event.resource_pulse"
+      ],
+      "genome_hashes": [
+        "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ],
+      "operators": {
+        "adjust_uptake.v1": {
+          "parameter_bounds": {
+            "uptake_rate": [
+              0,
+              4
+            ],
+            "membrane_cost": [
+              0,
+              3
+            ]
+          }
+        }
+      },
+      "event_refs": [
+        "event.resource_pulse"
+      ],
+      "intervention_targets": [
+        "region.hotpool"
+      ],
+      "allowed_interventions": [
+        "set_light",
+        "resource_transfer"
+      ]
+    }
+  },
+  "expected": {
+    "error_code": "E_UNREGISTERED_OPERATOR"
+  }
+}

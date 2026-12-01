@@ -1,0 +1,70 @@
+use anyhow::{Result, bail, ensure};
+use endless_evolution::{
+    gateway::{Fixed, Ollama, Recording},
+    store::Store,
+    world::{self, Snapshot},
+};
+use serde_json::{Value, json};
+use std::{env, path::Path, time::Duration};
+
+const USAGE: &str = "endless-evolution <save.db> init | query | step | replay | propose fixed | propose live MODEL | propose recorded TAPE | audit REQUEST | tape REQUEST | event REV | candidate ID | admit ID --authorize";
+fn view(w: Snapshot) -> Value {
+    json!({"state":w,"hash":w.digest(),"genome":world::genome(w.uptake_rate),"unit":"game_material_quantum"})
+}
+fn run(args: &[String]) -> Result<Value> {
+    let [path, cmd, rest @ ..] = args else {
+        bail!(USAGE)
+    };
+    let path = Path::new(path);
+    let args: Vec<_> = rest.iter().map(String::as_str).collect();
+    if cmd == "init" && args.is_empty() {
+        return Ok(view(Store::create(path)?.snapshot()?));
+    }
+    let mut db = Store::open(path, matches!(cmd.as_str(), "admit" | "step" | "propose"))?;
+    match (cmd.as_str(), args.as_slice()) {
+        ("query", []) => Ok(view(db.snapshot()?)),
+        ("replay", []) => Ok(view(db.replay()?)),
+        ("step", []) => Ok(view(db.step()?)),
+        ("propose", ["fixed"]) => db.propose(&Fixed),
+        ("propose", ["recorded", file]) => db.propose(&Recording(file.into())),
+        ("propose", ["live", model]) => {
+            ensure!(
+                !model.trim().is_empty(),
+                "specify an installed Ollama model"
+            );
+            let port = env::var("EE_OLLAMA_PORT")
+                .ok()
+                .map(|s| s.parse())
+                .transpose()?
+                .unwrap_or(11434);
+            db.propose(&Ollama {
+                model: model.to_string(),
+                port,
+                timeout: Duration::from_secs(30),
+            })
+        }
+        ("admit", [id, "--authorize"]) => Ok(json!({"committed_revision":db.admit(id,true)?})),
+        ("admit", [_]) => bail!("E_AUTHORIZATION: explicit --authorize required"),
+        ("tape", [id]) => Ok(serde_json::to_value(db.tape(id.parse()?)?)?),
+        ("audit", [id]) => db.audit(id.parse()?),
+        ("candidate", [id]) => db.candidate(id),
+        ("event", [rev]) => db.event(rev.parse()?),
+        _ => bail!(USAGE),
+    }
+}
+fn main() -> std::process::ExitCode {
+    match run(&env::args().skip(1).collect::<Vec<_>>()) {
+        Ok(v) => {
+            println!("{}", serde_json::to_string_pretty(&v).unwrap());
+            if v.get("error").is_some() {
+                std::process::ExitCode::FAILURE
+            } else {
+                std::process::ExitCode::SUCCESS
+            }
+        }
+        Err(e) => {
+            eprintln!("{e:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}

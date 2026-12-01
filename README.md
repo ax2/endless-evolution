@@ -1,0 +1,63 @@
+# 无尽演化 · Endless Evolution
+
+一个用 Rust 维护世界状态的自动进化沙盒。长期设计从遗传和生态延伸到文明、跨载体生命与星际传播。当前可运行版本是 **I0 命令行原型**。玩家可以比较一项候选编辑和原始规则在同一初态下的结果，再决定是否花费物料采纳它。
+
+## 跑一次对照实验
+
+需要 Rust 1.99.1 和 C 编译器。Windows 使用 Visual Studio C++ Build Tools 与 Windows SDK。以下为 PowerShell 命令；脚本将 Cargo 下载、临时文件和构建产物放在项目的 `target/` 中。工具链未加入 PATH 时，可将 `EE_RUST_BIN` 指向已有工具链的 bin 目录。
+
+```powershell
+./scripts/cargo-local.ps1 build --locked
+$ee = './target/debug/endless-evolution.exe'
+$save = './target/pool.db'
+& $ee $save init
+$a = & $ee $save propose fixed | ConvertFrom-Json
+& $ee $save candidate $a.candidate
+& $ee $save query
+& $ee $save admit $a.candidate --authorize
+& $ee $save step
+& $ee $save event 1
+& $ee $save replay
+```
+
+Linux 和 macOS 可用 `cargo build --locked`，随后运行 `./target/debug/endless-evolution`。每个新世界使用一个新存档路径。再次打开已有存档时从 `query` 开始。
+
+初态有 12 个抽象物料量子，继承参数 `uptake_rate` 为 1。固定响应建议改为 3。隔离实验各运行两个 tick，对照组吸收 2 个量子，实验组吸收 6 个。此时主世界库存仍为 12。玩家授权消耗 2 个量子并记录亲本、子代内容哈希及提案来源。再推进一 tick，库存为 7，生物量为 3，工程支出为 2。重复采纳返回同一个提交版本。
+
+## 模型和录带
+
+| 命令 | 输入与证据 |
+|---|---|
+| `propose fixed` | 可重复的本地固定响应，执行模式为 `offline_fixture` |
+| `propose live MODEL` | 向本机 Ollama 的 `/api/chat` 请求结构化候选；MODEL 使用已安装的模型名。默认端口 11434，可通过 `EE_OLLAMA_PORT` 设置 |
+| `tape REQUEST` | 导出原始 UTF-8 回复、SHA-256、来源和输入摘要 |
+| `propose recorded FILE` | 在匹配的初态、规则和提示上重新处理录带，保留原始来源 |
+| `audit REQUEST` | 查看模式、请求终态、尝试编号、耗时、可用的 token 计数及候选处理结果 |
+| `replay` | 从创世状态应用已提交差量，核对各步哈希及存档当前状态，无须模型服务 |
+
+本地模型服务独立运行。它收到的任务限于抽象参数编辑，网关绑定世界、分支、来源、权限和预算。超时最多重试一次，两次尝试共用请求 ID。查询、推进和事实回放可以在独立进程中继续。录带示例适用于 PowerShell 7，在推进或采纳前运行：
+
+```powershell
+& $ee $save tape $a.request_id | Set-Content -Encoding utf8NoBOM ./target/input.json
+& $ee $save propose recorded ./target/input.json
+```
+
+适配器使用 Ollama 的结构化输出、非流式回复与 token 计数字段。[Ollama Chat API](https://docs.ollama.com/api/chat)
+
+## 验证和存储
+
+```powershell
+./scripts/cargo-local.ps1 test --locked
+```
+
+Rust 集成测试执行这条纵切，并用 16 个 AI 契约夹具核对接受条件和拒绝码，覆盖过期、超预算、越权、写入失败回滚和并发重复采纳。HTTP 测试使用回环测试服务器。真实模型推理待在配置了 Ollama 模型的环境验收。
+
+SQLite 在同一事务中写入资源转移、谱系差量、候选采纳回执和快照。存档中的物料数量用规范十进制字符串表示。查询以只读方式打开数据库。构建指纹覆盖编译器、目标、构建配置、锁文件、源码与提案 Schema。当前运行时支持单世界单分支、本机玩家工程授权与事实回放；自然出生抽样、多分支重新模拟、图形客户端及高级域仍在开发路线中。
+
+## 设计与后续开发
+
+[Rust 公共类型](design/contracts/core_contract.rs) · [候选信封 Schema](design/specs/llm_proposal.schema.json) · [AI 契约夹具](design/fixtures/cases)
+
+I1 在 I0 上建立生命与生态，I2 接入身体与发育。I3 工作台可从 I0 开始，I4–I6 可使用来源明确的高级初态并行验证，I7 持续做跨域集成。
+
+[MIT 许可证](LICENSE)
