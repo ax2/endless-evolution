@@ -18,7 +18,7 @@ button, select { font: inherit; }
 .page-head, .section-head, .status {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
 }
-.page-head { align-items: flex-end; margin-bottom: 24px; }
+.page-head { align-items: flex-end; margin-bottom: 20px; }
 .eyebrow { color: var(--muted); letter-spacing: .15em; font-size: .76rem; }
 .status { color: var(--muted); font-variant-numeric: tabular-nums; padding-bottom: 7px; }
 .overview, .details > section {
@@ -90,3 +90,45 @@ th { color: var(--muted); font-size: .82rem; font-weight: 450; }
 .planet-0 { --surface: #7ad2b7; }
 .planet-1 { --surface: #dfa978; }
 .planet-2 { --surface: #a19cde; }
+
+.observatory, .observation-record {
+  background: #101a28; border: 1px solid var(--line); border-radius: 12px;
+  padding: 20px; margin: 0 0 24px;
+}
+.observation-record { margin: 21px 0; }
+.observation-note, figcaption, .sources, .observation-record small {
+  color: var(--muted); font-size: .82rem;
+}
+.observation-note { margin-top: 3px; }
+.observatory-grid { display: grid; grid-template-columns: minmax(240px,.85fr) minmax(0,1.25fr); gap: 20px; }
+.record-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+figure { margin: 0; }
+.globe-panel {
+  display: grid; align-content: center; justify-items: center; overflow: hidden;
+  background: #080f19; border: 1px solid #223146; border-radius: 10px;
+}
+.globe-panel canvas { width: min(100%, 370px); height: auto; display: block; }
+.globe-panel figcaption { padding: 0 10px 11px; text-align: center; }
+.switches { display: flex; gap: 5px; }
+.switches button {
+  padding: 5px 10px; border-radius: 5px; background: #111c2a; border: 1px solid var(--line); color: var(--muted); cursor: pointer;
+}
+.switches button[aria-pressed="true"] { color: var(--accent); border-color: #4c7a72; background: #172e34; }
+.reading-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 7px; margin: 0 0 12px; }
+.reading-grid > div { padding: 7px 9px; border: 1px solid #2b3a4f; border-radius: 6px; min-width: 0; }
+.reading-grid dt { color: var(--muted); font-size: .75rem; }
+.reading-grid dd { margin: 2px 0 0; color: #eff8fa; font-size: .99rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.reading-grid dd.valid { color: var(--accent); }
+.orbit-chart h3, .record-grid h3 { font-size: .92rem; }
+.orbit-chart canvas, .record-grid canvas { width: 100%; height: auto; display: block; background: #0b1421; border-radius: 6px; }
+.orbit-chart figcaption, .record-grid figcaption { margin-top: 5px; }
+.sources { border-top: 1px solid var(--line); margin-top: 13px; padding-top: 10px; }
+.sources summary { width: fit-content; cursor: pointer; }
+.sources p { margin-top: 8px; }
+.reference-links { display: flex; flex-wrap: wrap; gap: 5px 15px; }
+.record-grid .reading-grid { margin: 8px 0 0; }
+@media (max-width: 740px) {
+  .observatory, .observation-record { padding: 13px; }
+  .observatory-grid, .record-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .reading-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}

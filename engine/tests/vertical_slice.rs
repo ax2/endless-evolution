@@ -80,6 +80,41 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
         .new_agent();
     let page = agent.get(url).call()?.body_mut().read_to_string()?;
     assert!(page.contains("世界概况") && page.contains("现场谱系"));
+    assert!(page.contains("天体观测台"));
+    let read = |route: &str| -> Result<Value> {
+        let raw = agent
+            .get(format!("{url}{route}"))
+            .call()?
+            .body_mut()
+            .read_to_string()?;
+        Ok(serde_json::from_str(&raw)?)
+    };
+    let genesis = read("api/evolution/frame/0")?;
+    assert_eq!(genesis["state"]["tick"], genesis["observatory"]["tick"]);
+    assert_eq!(genesis["observatory"]["sites"].as_array().unwrap().len(), 3);
+    let ledger = &genesis["ledger"];
+    let actual = [
+        "substrate",
+        "surface_and_life",
+        "in_transit",
+        "undiscovered",
+    ]
+    .iter()
+    .map(|key| ledger[*key].as_u64().unwrap())
+    .sum::<u64>();
+    assert_eq!(ledger["expected_material"], actual);
+    let earth = read("api/evolution/orbit/earth")?;
+    assert_eq!(earth["points"].as_array().unwrap().len(), 73);
+    let samples = read("api/evolution/series/0/0")?;
+    assert_eq!(samples["points"].as_array().unwrap().len(), 1);
+    assert_eq!(samples["points"][0]["tick"], 0);
+    assert_eq!(samples["points"][0]["site"]["cells"], 1);
+    let image = agent
+        .get(format!("{url}earth-blue-marble.jpg"))
+        .call()?
+        .body_mut()
+        .read_to_vec()?;
+    assert!(image.starts_with(&[0xff, 0xd8, 0xff]) && image.len() > 10_000);
     let clock = || -> Result<u64> {
         let raw = agent
             .get(format!("{url}api/evolution"))

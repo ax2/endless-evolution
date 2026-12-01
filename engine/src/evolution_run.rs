@@ -2,12 +2,14 @@ use anyhow::{Context as _, Result, bail};
 use endless_evolution::{
     evolution::{Context, Proposal, World},
     gateway::{self, Ollama},
+    observatory::{Observatory, Orbit, Sample},
     store::Store,
     world::State,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     env, fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
@@ -35,6 +37,7 @@ pub struct RunningWorld {
     path: PathBuf,
     active: Arc<Mutex<Option<String>>>,
     model: Arc<Mutex<ModelStatus>>,
+    samples: Arc<Mutex<VecDeque<Sample>>>,
 }
 
 impl RunningWorld {
@@ -54,7 +57,9 @@ impl RunningWorld {
         } else {
             Store::create_biosphere(&path)?
         };
-        current(&store)?;
+        let initial = current(&store)?;
+        let samples = Arc::new(Mutex::new(VecDeque::from([Sample::from_world(&initial)])));
+        let history = samples.clone();
         let (send, receive) = mpsc::sync_channel(1);
         let active = Arc::new(Mutex::new(None));
         let error = active.clone();
@@ -68,10 +73,20 @@ impl RunningWorld {
                 let _lock = lock;
                 loop {
                     thread::sleep(cadence);
-                    if let Err(e) = store.evolve(receive.try_recv().ok()) {
-                        eprintln!("演化时钟已暂停：{e:#}");
-                        *error.lock().unwrap() = Some(e.to_string());
-                        break;
+                    match store.evolve(receive.try_recv().ok()) {
+                        Ok(State::Evolution(w)) if w.tick.is_multiple_of(4) => {
+                            let mut history = history.lock().unwrap();
+                            history.push_back(Sample::from_world(&w));
+                            if history.len() > 96 {
+                                history.pop_front();
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            eprintln!("演化时钟已暂停：{e:#}");
+                            *error.lock().unwrap() = Some(e.to_string());
+                            break;
+                        }
                     }
                 }
             })?;
@@ -89,6 +104,7 @@ impl RunningWorld {
             path,
             active,
             model,
+            samples,
         })
     }
 
@@ -99,6 +115,7 @@ impl RunningWorld {
         let paused = self.active.lock().unwrap().is_some();
         Ok(
             json!({"scale":w.scale(),"state":w,"hash":w.digest(),"model":model,"paused":paused,
+            "observatory":Observatory::from_world(&w),"ledger":w.ledger(),
             "timeline":store.evolution_timeline(w.tick)?,"milestones":store.evolution_milestones(w.tick)?}),
         )
     }
@@ -110,8 +127,30 @@ impl RunningWorld {
         };
         Ok(Some(
             json!({"scale":w.scale(),"state":w,"hash":w.digest(),"historical":true,
+            "observatory":Observatory::from_world(&w),"ledger":w.ledger(),
             "timeline":store.evolution_timeline(w.tick)?,"milestones":store.evolution_milestones(w.tick)?}),
         ))
+    }
+
+    pub fn orbit_curve(&self, site: Option<usize>) -> Result<Option<Value>> {
+        let orbit = match site {
+            None => Some(Orbit::EARTH),
+            Some(site) => {
+                let store = Store::open(&self.path, false)?;
+                Orbit::for_site(&current(&store)?, site)
+            }
+        };
+        Ok(orbit.map(|o| json!({"points":o.curve()})))
+    }
+
+    pub fn series(&self, site: usize, through: u64) -> Value {
+        let samples = self.samples.lock().unwrap();
+        let points = samples
+            .iter()
+            .filter(|sample| sample.tick <= through)
+            .filter_map(|sample| Some(json!({"tick":sample.tick,"site":sample.sites.get(site)?})))
+            .collect::<Vec<_>>();
+        json!({"through":through,"points":points})
     }
 }
 

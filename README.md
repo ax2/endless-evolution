@@ -6,6 +6,16 @@
 
 这个版本覆盖了从早期生态到多细胞、聚落工业和星际交流的一条连续过程。器官、遗传、社会与航行使用有限的抽象规则。复杂行为、文化制度、跨载体生命和递归星际组织继续沿 V4 设计开发。既有四个场景及其存档可从「场景实验」入口打开。
 
+## 科学观测
+
+「天体观测台」从已提交的世界读取演化步数和已发现天体。虚构天体的轨道参数由世界种子生成，双体模型给出周期、轨道位置及当前距离。入射辐照度按距离平方反比估算，全球吸收按球面投影及球面反照率计算。辐射平衡温度适用于均匀再分布、发射率为 1 的模型，忽略了温室效应、内部热源和热惯性。1 步对应 2 个观测台模型日。该比例用于播放轨道，原有的生态步、航程和游戏量子仍按存档的规则计算。
+
+地球参照采用名义太阳通量 1361 W/m²、0.294 的球面反照率和 0.0167 的轨道偏心率。它是便于核对量级的模型基准。NASA TSIS-1 的 2019 年太阳活动极小期测值约为 1361.6 ± 0.3 W/m²。[IAU 2015 B3](https://www.iau.org/static/resolutions/IAU2015_English.pdf#page=7) · [NASA 地球参数](https://nssdc.gsfc.nasa.gov/planetary/factsheet/earthfact.html) · [NASA 地球能量收支](https://science.nasa.gov/earth/earth-observatory/climate-and-earths-energy-budget/) · [NASA TSIS-1](https://earth.gsfc.nasa.gov/climate/projects/solar-irradiance/science) · [NIST CODATA](https://physics.nist.gov/cuu/pdf/wallet_2022.pdf)
+
+地球球面纹理来自 NASA Earth Observatory 的 Blue Marble Next Generation 2004 年 8 月全球地表合成影像。项目内版本从原始 5400 × 2700 JPEG 缩小至 1440 × 720。球面光照由模型计算。其他天体使用生成纹理。[NASA 影像来源](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-map/#august) · [原始 JPEG](https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/bmng-base/august/world.200408.3x5400x2700.jpg)
+
+「提交记录与守恒」列出未经物理单位换算的真实游戏账本。实况曲线每 4 步记录一次本次运行中的已提交状态，至多留 96 个采样点，并标注当前快照。选择历史大事记时显示对应快照读数。虚线仅连接实际样本。
+
 ## Windows 启动
 
 从 [GitHub Releases](https://github.com/ax2/endless-evolution/releases) 下载 `endless-evolution.exe`，放到自己可写的目录后双击。程序会启动本机服务并打开游戏页面。若浏览器没有自动打开，打开启动窗口显示的 `http://127.0.0.1:端口/`。游玩时保留启动窗口。

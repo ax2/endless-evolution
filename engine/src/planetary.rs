@@ -180,9 +180,8 @@ pub struct Transfer {
     pub arrives: u64,
 }
 
-pub fn transit_material(traffic: &[Transfer], planets: &[Planet], tick: u64) -> Result<u64> {
+pub fn validate_transit(traffic: &[Transfer], planets: &[Planet], tick: u64) -> Result<()> {
     let mut lanes = std::collections::BTreeSet::new();
-    let mut material = 0;
     for trip in traffic {
         let Some(from) = planets.get(usize::from(trip.from)) else {
             anyhow::bail!("unknown departure site")
@@ -205,11 +204,10 @@ pub fn transit_material(traffic: &[Transfer], planets: &[Planet], tick: u64) -> 
             }
             Freight::Parts => {
                 ensure!(trip.units == 2, "invalid freight load");
-                material += u64::from(trip.units);
             }
         }
     }
-    Ok(material)
+    Ok(())
 }
 
 pub fn arrive(

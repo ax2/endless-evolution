@@ -132,6 +132,24 @@ pub struct World {
     pub traffic: Option<Vec<Transfer>>,
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Ledger {
+    pub substrate: u64,
+    pub surface_and_life: u64,
+    pub in_transit: u64,
+    pub undiscovered: u64,
+    pub expected_material: u64,
+    pub stored_work: u64,
+    pub received_work: u64,
+    pub dissipated_work: u64,
+}
+
+impl Ledger {
+    pub fn material(self) -> u64 {
+        self.substrate + self.surface_and_life + self.in_transit + self.undiscovered
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pending {
@@ -482,14 +500,56 @@ impl World {
         }
     }
 
+    pub fn ledger(&self) -> Ledger {
+        let mut ledger = Ledger {
+            substrate: 0,
+            surface_and_life: 0,
+            in_transit: 0,
+            undiscovered: u64::from(self.background),
+            expected_material: 202
+                + u64::from(BACKGROUND)
+                + if self.traffic.is_some() {
+                    u64::from(SURFACE_MATERIAL) * SITE_LIMIT as u64
+                } else {
+                    0
+                },
+            stored_work: 0,
+            received_work: self.input,
+            dissipated_work: self.heat,
+        };
+        for p in &self.planets {
+            ledger.substrate += u64::from(p.stock);
+            ledger.stored_work += u64::from(p.charge);
+            ledger.surface_and_life += p
+                .cells
+                .iter()
+                .map(|c| 2 + u64::from(c.reserve))
+                .sum::<u64>()
+                + p.surface.as_ref().map_or(0, Surface::material)
+                + p.organization
+                    .as_ref()
+                    .map_or(0, |o| 3 * u64::from(o.facility));
+        }
+        ledger.in_transit = self
+            .in_transit
+            .iter()
+            .map(|ship| u64::from(ship.hull) + 2 + u64::from(ship.cell.reserve))
+            .sum::<u64>()
+            + self
+                .traffic
+                .iter()
+                .flatten()
+                .map(|trip| u64::from(trip.units))
+                .sum::<u64>();
+        ledger
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         ensure!(self.tick < u64::MAX / 1024, "simulation time limit");
         ensure!(
             (3..=SITE_LIMIT).contains(&self.planets.len()),
             "invalid world size"
         );
-        let mut material = u64::from(self.background);
-        let mut energy = 0u64;
         let mut ids = std::collections::BTreeSet::new();
         let mut bodies = std::collections::BTreeSet::new();
         let mut check_cell = |c: &Cell| -> Result<()> {
@@ -517,11 +577,8 @@ impl World {
                             && p.distance > 0),
                 "invalid planet"
             );
-            material += u64::from(p.stock);
-            energy += u64::from(p.charge);
             for c in &p.cells {
                 check_cell(c)?;
-                material += 2 + u64::from(c.reserve);
             }
             ensure!(
                 p.surface.is_some() == self.traffic.is_some(),
@@ -536,10 +593,8 @@ impl World {
                     &mut check_cell,
                     &mut bodies,
                 )?;
-                material += surface.material();
             }
             if let Some(o) = &p.organization {
-                material += 3 * u64::from(o.facility);
                 ensure!(
                     o.founded_by[0] != o.founded_by[1]
                         && o.founded_by.iter().all(|id| *id > 0 && *id < self.next_id)
@@ -574,21 +629,18 @@ impl World {
                 "invalid transit"
             );
             check_cell(&ship.cell)?;
-            material += u64::from(ship.hull) + 2 + u64::from(ship.cell.reserve);
         }
         ensure!(bodies.is_disjoint(&ids), "entity id collision");
-        let extra = if let Some(traffic) = &self.traffic {
-            material += planetary::transit_material(traffic, &self.planets, self.tick)?;
-            u64::from(SURFACE_MATERIAL) * SITE_LIMIT as u64
-        } else {
-            0
-        };
+        if let Some(traffic) = &self.traffic {
+            planetary::validate_transit(traffic, &self.planets, self.tick)?;
+        }
+        let ledger = self.ledger();
         ensure!(
-            material == 202 + u64::from(BACKGROUND) + extra,
+            ledger.material() == ledger.expected_material,
             "material ledger imbalance"
         );
         ensure!(
-            self.input.checked_sub(self.heat) == Some(energy),
+            ledger.received_work.checked_sub(ledger.dissipated_work) == Some(ledger.stored_work),
             "energy ledger imbalance"
         );
         Ok(())

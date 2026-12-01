@@ -11,6 +11,7 @@ use endless_evolution::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     fs,
     io::ErrorKind,
     net::TcpListener,
@@ -21,6 +22,8 @@ use tiny_http::{Header, Method, Request, Response, Server};
 const EVOLUTION_INDEX: &str = include_str!("../web/evolution.html");
 const EVOLUTION_STYLE: &str = include_str!("../web/evolution.css");
 const EVOLUTION_SCRIPT: &str = include_str!("../web/evolution.js");
+const OBSERVATORY_SCRIPT: &str = include_str!("../web/observatory.js");
+const EARTH_TEXTURE: &[u8] = include_bytes!("../web/earth-blue-marble.jpg");
 const INDEX: &str = include_str!("../web/index.html");
 const STYLE: &str = include_str!("../web/style.css");
 const SCRIPT: &str = include_str!("../web/app.js");
@@ -80,11 +83,26 @@ fn run(directory: &Path, listener: TcpListener, ready: impl FnOnce(&str)) -> Res
         } else {
             &mut session
         };
-        let (status, mime, body) = selected.handle(&mut request, &address, &evolution);
-        let mut response = Response::from_string(body).with_status_code(status);
+        let texture = request.method() == &Method::Get
+            && request.url() == "/earth-blue-marble.jpg"
+            && matches_host(&request, &address);
+        let (status, mime, body) = if texture {
+            (200, "image/jpeg", Cow::Borrowed(EARTH_TEXTURE))
+        } else {
+            let (status, mime, body) = selected.handle(&mut request, &address, &evolution);
+            (status, mime, Cow::Owned(body.into_bytes()))
+        };
+        let mut response = Response::from_data(body.into_owned()).with_status_code(status);
         for (name, value) in [
             ("Content-Type", mime),
-            ("Cache-Control", "no-store"),
+            (
+                "Cache-Control",
+                if texture {
+                    "public, max-age=86400"
+                } else {
+                    "no-store"
+                },
+            ),
             ("X-Content-Type-Options", "nosniff"),
             (
                 "Content-Security-Policy",
@@ -96,6 +114,17 @@ fn run(directory: &Path, listener: TcpListener, ready: impl FnOnce(&str)) -> Res
         let _ = request.respond(response);
     }
     Ok(())
+}
+
+fn matches_host(request: &Request, address: &str) -> bool {
+    request
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Host"))
+        .is_some_and(|h| {
+            let host = h.value.as_str();
+            host == address || host == address.replace("127.0.0.1", "localhost")
+        })
 }
 
 struct Session {
@@ -243,9 +272,7 @@ impl Session {
                 .find(|h| h.field.equiv(name))
                 .map(|h| h.value.as_str())
         };
-        if header("Host") != Some(address)
-            && header("Host") != Some(&address.replace("127.0.0.1", "localhost"))
-        {
+        if !matches_host(r, address) {
             return (403, JSON, json!({"error":"E_HOST"}).to_string());
         }
         if r.method() == &Method::Post {
@@ -257,6 +284,31 @@ impl Session {
             }
         }
         let path = r.url();
+        if r.method() == &Method::Get {
+            if let Some(site) = path.strip_prefix("/api/evolution/orbit/") {
+                let site = if site == "earth" {
+                    None
+                } else {
+                    let Ok(site) = site.parse::<usize>() else {
+                        return (400, JSON, json!({"error":"E_SITE"}).to_string());
+                    };
+                    Some(site)
+                };
+                return match evolution.orbit_curve(site) {
+                    Ok(Some(value)) => (200, JSON, value.to_string()),
+                    Ok(None) => (404, JSON, json!({"error":"E_NOT_FOUND"}).to_string()),
+                    Err(error) => (500, JSON, json!({"error":error.to_string()}).to_string()),
+                };
+            }
+            if let Some(series) = path.strip_prefix("/api/evolution/series/") {
+                if let Some((site, tick)) = series.split_once('/')
+                    && let (Ok(site), Ok(tick)) = (site.parse::<usize>(), tick.parse::<u64>())
+                {
+                    return (200, JSON, evolution.series(site, tick).to_string());
+                }
+                return (400, JSON, json!({"error":"E_SERIES"}).to_string());
+            }
+        }
         if let Some(revision) = path.strip_prefix("/api/evolution/frame/")
             && r.method() == &Method::Get
         {
@@ -300,6 +352,13 @@ impl Session {
                     200,
                     "text/javascript; charset=utf-8",
                     EVOLUTION_SCRIPT.into(),
+                );
+            }
+            (&Method::Get, "/observatory.js", _) => {
+                return (
+                    200,
+                    "text/javascript; charset=utf-8",
+                    OBSERVATORY_SCRIPT.into(),
                 );
             }
             (&Method::Get, "/api/evolution", _) => {

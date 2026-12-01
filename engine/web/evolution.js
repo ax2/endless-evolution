@@ -10,6 +10,7 @@ let view;
 let liveView;
 let frameRequest = 0;
 let timelineContents = "";
+let timelineRows = new Map();
 let selected = 0;
 
 function element(tag, content, className) {
@@ -43,6 +44,7 @@ function select(index) {
   if (view) {
     renderSites(view.state);
     renderTimeline(view);
+    void observatory.select(view, selected, nameOf(selected));
   }
 }
 
@@ -222,7 +224,15 @@ function renderTimeline(data) {
   const contents = JSON.stringify([filter,rows]);
   if (contents === timelineContents) return;
   timelineContents = contents;
-  $("timeline").replaceChildren(...rows.map(({tick, effect}) => {
+  const timeline = $("timeline");
+  const nextRows = new Map();
+  for (const {tick,effect} of rows) {
+    const key = JSON.stringify([filter,tick,effect]);
+    const previous = timelineRows.get(key);
+    if (previous) {
+      nextRows.set(key,previous);
+      continue;
+    }
     const node = element("li");
     const destination = effect.planet ?? effect.to ?? effect.transfer?.to;
     const message = element(destination === undefined ? "span" : "button", describe(effect));
@@ -236,9 +246,19 @@ function renderTimeline(data) {
       time.onclick = () => openFrame(tick, destination ?? selected);
     }
     node.append(time, message);
-    return node;
-  }));
-  if (!rows.length) $("timeline").append(element("li", "近期暂无此类事件。", "empty"));
+    nextRows.set(key,node);
+  }
+  if (!rows.length) nextRows.set("empty",element("li", "近期暂无此类事件。", "empty"));
+  for (const [key,node] of timelineRows) {
+    if (!nextRows.has(key) || nextRows.get(key)!==node) node.remove();
+  }
+  // Keep existing event controls mounted as new commitments arrive.
+  let cursor = timeline.firstChild;
+  for (const node of nextRows.values()) {
+    if (node===cursor) cursor=cursor.nextSibling;
+    else timeline.insertBefore(node,cursor);
+  }
+  timelineRows=nextRows;
 }
 
 function render(data, force = false) {
@@ -256,6 +276,7 @@ function render(data, force = false) {
     $("audit").textContent = "已提交 " + hash.slice(0, 12);
     renderSites(state);
     renderTimeline(data);
+    void observatory.select(data, selected, nameOf(selected));
   }
   $("return-live").hidden = !data.historical;
   $("clock").textContent = (data.historical ? "历史快照 · " : data.paused ? "已暂停 · " : "自动演化 · ") + "第 " + data.state.tick + " 步";

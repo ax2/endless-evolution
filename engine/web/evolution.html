@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>无尽演化</title>
 <link rel="stylesheet" href="/evolution.css">
+<script defer src="/observatory.js"></script>
 <script defer src="/evolution.js"></script>
 </head>
 <body>
@@ -13,12 +14,45 @@
     <div><p class="eyebrow">ENDLESS EVOLUTION</p><h1>无尽演化</h1></div>
     <div class="status"><span id="clock">连接世界中</span><button type="button" id="return-live" hidden>返回实时</button><a href="/bay">场景实验</a></div>
   </header>
+  <section class="observatory" aria-labelledby="observatory-title">
+    <div class="section-head">
+      <div><h2 id="observatory-title">天体观测台</h2><p id="obs-context" class="observation-note">读取已提交世界</p></div>
+      <div class="switches" role="group" aria-label="观测对象">
+        <button type="button" id="observe-site" aria-pressed="true">当前天体</button>
+        <button type="button" id="observe-earth" aria-pressed="false">地球参照</button>
+      </div>
+    </div>
+    <div class="observatory-grid">
+      <figure class="globe-panel">
+        <canvas id="planet-globe" width="370" height="266" role="img" aria-label="当前天体的球面光照"></canvas>
+        <figcaption id="globe-caption">按轨道位置投影光照</figcaption>
+      </figure>
+      <div class="orbit-panel">
+        <dl id="orbital-readings" class="reading-grid" aria-label="物理模型读数"></dl>
+        <figure class="orbit-chart">
+          <div class="section-head">
+            <h3>轨道与能量</h3><select id="orbit-plot" aria-label="选择轨道图"><option value="flux">辐照曲线</option><option value="plane">轨道俯视</option></select>
+          </div>
+          <canvas id="insolation" width="556" height="146" role="img" aria-label="一圈轨道内的入射辐照度曲线"></canvas>
+          <figcaption id="insolation-caption">等待模型采样</figcaption>
+        </figure>
+      </div>
+    </div>
+    <details class="sources">
+      <summary>计算方法与数据来源</summary>
+      <p>虚构天体的轨道和反照率由种子生成。这里用双体开普勒模型，由 <var>a</var>、<var>e</var> 和恒星质量计算周期及距离。观测台以每步 2 模型日播放轨道。</p>
+      <p><var>F</var> = 1361 × (<var>L</var>/<var>L</var>☉) ÷ (<var>r</var>/au)²。全球平均吸收辐照为 <var>F</var>(1−<var>A</var>)/4。平衡温度由吸收辐照与 <var>σT</var>⁴ 平衡求得，假定热量均匀再分布、发射率为 1，忽略温室效应和内部热源。</p>
+      <p>地球参照采用名义太阳通量和 0.294 的球面反照率。取景经纬固定，相位是模型演示。NASA 影像用于地球球面的纹理，明暗由当前轨道位置计算。虚构天体使用生成纹理。</p>
+      <p>测量参照为 TSIS-1 在 2019 年太阳活动极小期的总太阳辐照度，约 1361.6 ± 0.3 W/m²。模型固定采用 IAU 名义值 1361 W/m²。</p>
+      <p class="reference-links"><a href="https://science.nasa.gov/solar-system/orbits-and-keplers-laws/" target="_blank" rel="noopener noreferrer">NASA 开普勒定律</a><a href="https://www.iau.org/static/resolutions/IAU2015_English.pdf#page=7" target="_blank" rel="noopener noreferrer">IAU 名义常数</a><a href="https://science.nasa.gov/earth/earth-observatory/climate-and-earths-energy-budget/" target="_blank" rel="noopener noreferrer">NASA 地球能量收支</a><a href="https://nssdc.gsfc.nasa.gov/planetary/factsheet/earthfact.html" target="_blank" rel="noopener noreferrer">NASA 地球参数</a><a href="https://earth.gsfc.nasa.gov/climate/projects/solar-irradiance/science" target="_blank" rel="noopener noreferrer">NASA TSIS-1 参照</a><a href="https://physics.nist.gov/cuu/pdf/wallet_2022.pdf" target="_blank" rel="noopener noreferrer">NIST CODATA</a><a href="https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-map/" target="_blank" rel="noopener noreferrer">NASA Blue Marble 影像</a></p>
+    </details>
+  </section>
   <section class="overview" aria-label="世界概况">
     <div><p class="eyebrow">当前尺度</p><h2 id="scale">载入中</h2><ol id="scales" aria-label="演化尺度"></ol></div>
     <div class="model"><p class="eyebrow">模型研究</p><p id="model">连接中</p><p id="audit"></p></div>
   </section>
   <section aria-labelledby="map-title">
-    <div class="section-head"><h2 id="map-title">星系图</h2><p id="totals"></p></div>
+    <div class="section-head"><h2 id="map-title">天体与航线</h2><p id="totals"></p></div>
     <div id="map" class="map"></div>
     <p id="flight" class="flight"></p>
   </section>
@@ -31,6 +65,17 @@
       <article><h3>局部环境</h3><div id="environment"></div></article>
       <article><h3>个体与器官</h3><div id="organisms"></div></article>
       <article><h3>聚落生产</h3><div id="settlement"></div></article>
+    </div>
+  </section>
+  <section class="observation-record" aria-labelledby="record-title">
+    <div class="section-head"><h2 id="record-title">提交记录与守恒</h2><p class="observation-note">游戏计量，与物理估算独立</p></div>
+    <div class="record-grid">
+      <figure>
+        <div class="section-head"><h3 id="series-title">天体实况</h3><select id="series-kind" aria-label="选择实况变量"><option value="cells">游离细胞</option><option value="organisms">多细胞个体</option><option value="stock">可用底物</option><option value="work">可用功</option></select></div>
+        <canvas id="committed-series" width="550" height="162" role="img" aria-label="实际提交的天体实况采样"></canvas>
+        <figcaption id="series-caption"></figcaption>
+      </figure>
+      <div><h3>世界账本 <small>游戏量子</small></h3><dl id="world-ledger" class="reading-grid"></dl></div>
     </div>
   </section>
   <div class="details">
