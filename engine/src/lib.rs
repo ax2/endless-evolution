@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod body;
 pub mod challenge;
 #[path = "../../design/contracts/core_contract.rs"]
 pub mod contract;

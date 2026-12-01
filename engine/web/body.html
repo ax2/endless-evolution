@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>无尽演化 · 潮线之躯</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/body.css">
+<script src="/body.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="brand"><span class="mark" aria-hidden="true">◉</span><span>无尽演化<small>ENDLESS EVOLUTION</small></span></div>
+    <button id="restart" class="quiet" type="button">新开一局</button>
+  </header>
+  <main>
+    <nav class="chapters" aria-label="选择章节"><a href="/">双湾复苏</a><a href="/body" aria-current="page">潮线之躯</a></nav>
+    <section class="intro">
+      <div><h1>潮线之躯</h1><p>让器官建立供给，在退潮后保住身体，并让子代离体发育。</p></div>
+      <div class="clock"><div><span>回合</span><strong id="turn">—</strong></div><div><span>亲体栖地</span><strong id="site">—</strong></div></div>
+    </section>
+    <p id="error" class="error" role="alert" hidden></p>
+    <div class="play-grid">
+      <section class="habitat" aria-labelledby="anatomy-title">
+        <div class="section-head"><h2 id="anatomy-title">身体剖面</h2><div class="selector" aria-label="选择个体">
+          <button id="parent" class="quiet" type="button" aria-pressed="true">亲体</button>
+          <button id="child" class="quiet" type="button" aria-pressed="false" disabled>子代</button>
+        </div></div>
+        <div class="specimen">
+          <div class="structure" aria-label="组织供给图">
+            <button id="core" class="node core" type="button" aria-pressed="true"><strong>摄取核心</strong><small id="core-value">—</small></button>
+            <span class="vessel" aria-hidden="true"></span>
+            <button id="conduit" class="node conduit" type="button" aria-pressed="false"><strong>供给索</strong><small id="conduit-value">—</small></button>
+            <span class="vessel" aria-hidden="true"></span>
+            <button id="shell" class="node shell" type="button" aria-pressed="false"><strong>外壳</strong><small id="shell-value">—</small></button>
+          </div>
+          <div class="section-head anatomy-note"><span id="age"></span><span id="maintained"></span></div>
+        </div>
+        <div class="inspector">
+          <h3 id="part-title">摄取核心</h3><p id="part-info"></p>
+          <h3 class="stock-title">栖地库存</h3>
+          <div id="patches" class="patches"></div>
+        </div>
+      </section>
+      <aside class="mission" aria-labelledby="mission-title">
+        <div class="section-head"><h2 id="mission-title">六回合目标</h2><span id="outcome"></span></div>
+        <ul id="goals" class="goals"></ul>
+        <p class="tide" id="tide" aria-live="polite"></p>
+        <div class="section-head decision-head"><h3 id="decision-title">下一回合</h3><button id="advance" class="primary" type="button" disabled>确认并推进</button></div>
+        <fieldset id="choices" aria-labelledby="decision-title" disabled>
+          <label><input type="radio" name="action" value="observe" checked><span>继续发育<small>观察摄取、供给和维护</small></span></label>
+          <label><input type="radio" name="action" value="shelter"><span>迁往背潮湾<small id="shelter-note"></small></span></label>
+          <label><input type="radio" name="action" value="repair"><span>修复外壳<small id="repair-note"></small></span></label>
+          <label><input type="radio" name="action" value="release"><span>释放芽体<small id="release-note"></small></span></label>
+        </fieldset>
+        <section class="preview">
+          <div class="section-head"><h3>下一回合对照</h3><span>提交前预览</span></div>
+          <div id="forecast" aria-live="polite"></div>
+        </section>
+        <p id="hint" class="hint" aria-live="polite"></p>
+      </aside>
+    </div>
+    <section class="history">
+      <div class="section-head"><h2>身体年鉴</h2><button id="verify" class="quiet" type="button">验证回放</button></div>
+      <p id="verification" role="status"></p>
+      <div id="history"><p>发育、损伤和繁殖会记录于此。</p></div>
+    </section>
+  </main>
+  <dialog id="reset-dialog"><h2>重开潮线之躯？</h2><p>当前一局保留在独立存档中。</p><div><button id="cancel-reset" type="button" class="quiet" autofocus>取消</button><button id="confirm-reset" type="button" class="primary">开始新一局</button></div></dialog>
+</body>
+</html>

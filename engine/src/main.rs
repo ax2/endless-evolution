@@ -18,6 +18,7 @@ fn view(state: State) -> Value {
         State::Ecology(w) => json!({"state":w,"hash":hash,"profile":"ecology.v1"}),
         State::Regions(w) => json!({"state":w,"hash":hash,"profile":"regions.v1"}),
         State::Challenge(w) => json!({"state":w,"hash":hash,"profile":"challenge.v1"}),
+        State::Body(w) => json!({"state":w,"hash":hash,"profile":"body.v1"}),
     }
 }
 fn run(args: &[String]) -> Result<Value> {

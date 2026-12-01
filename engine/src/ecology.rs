@@ -303,7 +303,7 @@ pub(crate) fn mutation_draw(domain: &[u8], seed: u64, revision: u64, parent: u64
 
 // Divide a capped budget proportionally in integer extents. Equal remainders
 // rotate through the eligible set across ticks instead of favoring the first ID.
-fn allocate(demands: Vec<(u64, u8)>, budget: u128, revision: u64) -> BTreeMap<u64, u8> {
+pub(crate) fn allocate(demands: Vec<(u64, u8)>, budget: u128, revision: u64) -> BTreeMap<u64, u8> {
     let total: u128 = demands.iter().map(|&(_, demand)| u128::from(demand)).sum();
     if total <= budget {
         return demands.into_iter().collect();

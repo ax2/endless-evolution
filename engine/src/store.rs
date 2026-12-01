@@ -1,3 +1,4 @@
+use crate::body::{self, Scenario};
 use crate::challenge::{self, Action, Challenge};
 use crate::ecology::{self, Ecology};
 use crate::gateway::{self, Provider, Registered, Tape};
@@ -43,6 +44,10 @@ impl Store {
         Self::initialize(path, State::Challenge(Challenge::genesis()))
     }
 
+    pub fn create_body(path: &Path) -> Result<Self> {
+        Self::initialize(path, State::Body(Scenario::genesis()))
+    }
+
     fn initialize(path: &Path, origin: State) -> Result<Self> {
         let mut db = Connection::open(path)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -86,6 +91,7 @@ impl Store {
                 State::Regions(RegionalWorld::genesis(u64::try_from(w.seed)?))
             }
             (2, State::Challenge(_)) => State::Challenge(Challenge::genesis()),
+            (2, State::Body(_)) => State::Body(Scenario::genesis()),
             _ => bail!("unsupported save version"),
         };
         if version == 2 {
@@ -259,16 +265,37 @@ impl Store {
     }
 
     pub fn play_turn(&mut self, expected: &str, action: Action) -> Result<State> {
+        self.play_choice(expected, |before| {
+            let State::Challenge(challenge) = before else {
+                bail!("E_CHALLENGE_REQUIRED")
+            };
+            let (_, turn) = challenge.preview(action)?;
+            Ok(Delta::Challenge { turn })
+        })
+    }
+
+    pub fn play_body_turn(&mut self, expected: &str, action: body::Action) -> Result<State> {
+        self.play_choice(expected, |before| {
+            let State::Body(scenario) = before else {
+                bail!("E_CHALLENGE_REQUIRED")
+            };
+            let (_, turn) = scenario.preview(action)?;
+            Ok(Delta::Body { turn })
+        })
+    }
+
+    fn play_choice(
+        &mut self,
+        expected: &str,
+        plan: impl FnOnce(&State) -> Result<Delta>,
+    ) -> Result<State> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let before = read_head(&tx)?;
         ensure!(before.digest() == expected, "E_STALE_TURN");
-        let State::Challenge(challenge) = &before else {
-            bail!("E_CHALLENGE_REQUIRED")
-        };
-        let (_, turn) = challenge.simulate(action, None)?;
-        let after = commit(&tx, &before, &Delta::Challenge { turn })?;
+        let delta = plan(&before)?;
+        let after = commit(&tx, &before, &delta)?;
         tx.commit()?;
         Ok(after)
     }
@@ -366,6 +393,10 @@ fn decode_state(text: &str, rules: &str) -> Result<State> {
         let game: Challenge = serde_json::from_str(text)?;
         game.validate()?;
         Ok(State::Challenge(game))
+    } else if rules == hash(body::RULES) {
+        let scenario: Scenario = serde_json::from_str(text)?;
+        scenario.validate()?;
+        Ok(State::Body(scenario))
     } else {
         bail!("rules mismatch")
     }

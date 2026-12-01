@@ -1,5 +1,6 @@
 use anyhow::{Result, bail};
 use endless_evolution::{
+    body::{Action as BodyAction, Site},
     challenge::Action,
     ecology::Ecology,
     gateway::{self, Fixed, Ollama, Provider, Recording, Tape},
@@ -18,6 +19,152 @@ use std::{
 };
 
 struct Save(PathBuf);
+
+#[test]
+fn body_develops_a_supply_chain_and_shelters_before_the_tide() -> Result<()> {
+    use BodyAction::*;
+    let save = Save::new();
+    let mut store = Store::create_body(&save.db())?;
+    let genesis = store.current()?;
+    assert!(store.play_body_turn(&genesis.digest(), Shelter).is_err());
+    assert_eq!(store.current()?, genesis);
+    let first = store.play_body_turn(&genesis.digest(), Observe)?;
+    let State::Body(world) = &first else {
+        panic!("expected body scenario")
+    };
+    assert!(world.bodies[0].conduit);
+    assert_eq!(
+        (
+            world.bodies[0].shell,
+            world.patches[0].food,
+            world.patches[0].work
+        ),
+        (0, 21, 44)
+    );
+    let second = store.play_body_turn(&first.digest(), Observe)?;
+    let State::Body(world) = &second else {
+        panic!("expected body scenario")
+    };
+    assert_eq!((world.bodies[0].shell, world.patches[0].work), (2, 39));
+    let (control, _) = world.preview(Observe)?;
+    let (sheltered, _) = world.preview(Shelter)?;
+    assert_eq!((control.bodies[0].shell, control.patches[0].debris), (1, 4));
+    assert_eq!(
+        (sheltered.bodies[0].site, sheltered.bodies[0].shell),
+        (Site::Cove, 2)
+    );
+    assert_eq!(
+        (sheltered.patches[0].work, sheltered.patches[1].food),
+        (37, 17)
+    );
+    assert_eq!(store.current()?, second);
+    let third = store.play_body_turn(&second.digest(), Shelter)?;
+    assert_eq!(third, State::Body(sheltered));
+    let fourth = store.play_body_turn(&third.digest(), Release)?;
+    let State::Body(world) = &fourth else {
+        panic!("expected body scenario")
+    };
+    assert_eq!(world.bodies[1].genome, world.bodies[0].genome);
+    assert_eq!((world.bodies[1].age, world.bodies[1].core), (0, 1));
+    assert!(!world.goals().offspring);
+    let fifth = store.play_body_turn(&fourth.digest(), Observe)?;
+    let State::Body(world) = &fifth else {
+        panic!("expected body scenario")
+    };
+    assert_eq!(world.bodies[1].age, 1);
+    assert!(world.goals().offspring);
+    let last = store.play_body_turn(&fifth.digest(), Observe)?;
+    let State::Body(world) = &last else {
+        panic!("expected body scenario")
+    };
+    assert_eq!(world.outcome(), "won");
+    assert!(store.play_body_turn(&last.digest(), Observe).is_err());
+    drop(store);
+    assert_eq!(Store::open(&save.db(), false)?.recover()?, last);
+    Ok(())
+}
+
+#[test]
+fn body_repair_path_preserves_matter_and_missing_intervention_loses() -> Result<()> {
+    use BodyAction::*;
+    for (choices, expected) in [
+        ([Observe, Observe, Observe, Repair, Release, Observe], "won"),
+        ([Observe; 6], "lost"),
+    ] {
+        let save = Save::new();
+        let mut store = Store::create_body(&save.db())?;
+        let mut current = store.current()?;
+        for action in choices {
+            current = store.play_body_turn(&current.digest(), action)?;
+            let State::Body(world) = &current else {
+                panic!("expected body scenario")
+            };
+            let body_material: u16 = world
+                .bodies
+                .iter()
+                .map(|body| {
+                    2 + u16::from(body.core)
+                        + u16::from(body.distal)
+                        + 2 * u16::from(body.conduit)
+                        + u16::from(body.shell)
+                })
+                .sum();
+            assert_eq!(
+                body_material
+                    + world
+                        .patches
+                        .iter()
+                        .map(|p| u16::from(p.food) + u16::from(p.debris))
+                        .sum::<u16>(),
+                46
+            );
+            assert_eq!(
+                world
+                    .patches
+                    .iter()
+                    .map(|p| u16::from(p.heat) + u16::from(p.work))
+                    .sum::<u16>(),
+                88
+            );
+        }
+        let State::Body(world) = &current else {
+            panic!("expected body scenario")
+        };
+        assert_eq!(world.outcome(), expected);
+        assert_eq!(store.recover()?, current);
+    }
+    Ok(())
+}
+
+#[test]
+fn body_rejects_stale_turn_and_tampered_anatomy_effect() -> Result<()> {
+    let save = Save::new();
+    let mut store = Store::create_body(&save.db())?;
+    let genesis = store.current()?.digest();
+    let first = store.play_body_turn(&genesis, BodyAction::Observe)?;
+    assert_eq!(
+        store
+            .play_body_turn(&genesis, BodyAction::Observe)
+            .unwrap_err()
+            .to_string(),
+        "E_STALE_TURN"
+    );
+    assert_eq!(store.current()?, first);
+    let mut delta = store.event(1)?["delta"].clone();
+    delta["turn"]["effects"][0]["amount"] = json!(4);
+    Connection::open(save.db())?.execute(
+        "UPDATE event SET delta=?1 WHERE revision=1",
+        [delta.to_string()],
+    )?;
+    assert!(
+        store
+            .recover()
+            .unwrap_err()
+            .to_string()
+            .contains("tissue transitions")
+    );
+    Ok(())
+}
 
 #[test]
 fn playable_challenge_has_distinct_natural_and_intervention_endings() -> Result<()> {
