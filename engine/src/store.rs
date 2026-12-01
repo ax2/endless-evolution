@@ -1,5 +1,6 @@
+use crate::ecology::{self, Ecology};
 use crate::gateway::{self, Provider, Registered, Tape};
-use crate::world::{BUILD, Delta, RULES, Snapshot, genome, hash};
+use crate::world::{BUILD, Delta, RULES, Snapshot, State, genome, hash};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
@@ -20,10 +21,19 @@ const SCHEMA: &str = "
 
 pub struct Store {
     db: Connection,
+    origin: State,
 }
 
 impl Store {
     pub fn create(path: &Path) -> Result<Self> {
+        Self::initialize(path, State::Pool(Snapshot::genesis()))
+    }
+
+    pub fn create_ecology(path: &Path, seed: u64) -> Result<Self> {
+        Self::initialize(path, State::Ecology(Ecology::genesis(seed)))
+    }
+
+    fn initialize(path: &Path, origin: State) -> Result<Self> {
         let mut db = Connection::open(path)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -35,12 +45,18 @@ impl Store {
         )?;
         ensure!(tables == 0, "target contains an existing database");
         tx.execute_batch(SCHEMA)?;
+        let initial = serde_json::to_string(&origin)?;
         tx.execute(
             "INSERT INTO head VALUES(1,?1,?2)",
-            params![serde_json::to_string(&Snapshot::genesis())?, hash(RULES)],
+            params![initial, hash(origin.rules())],
         )?;
+        if matches!(origin, State::Ecology(_)) {
+            tx.execute_batch("CREATE TABLE origin(singleton INTEGER PRIMARY KEY CHECK(singleton=1), state TEXT NOT NULL);
+                PRAGMA user_version=2;")?;
+            tx.execute("INSERT INTO origin VALUES(1,?1)", [initial])?;
+        }
         tx.commit()?;
-        Ok(Self { db })
+        Ok(Self { db, origin })
     }
 
     pub fn open(path: &Path, writable: bool) -> Result<Self> {
@@ -52,14 +68,33 @@ impl Store {
         let db = Connection::open_with_flags(path, flags)?;
         db.busy_timeout(Duration::from_secs(5))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        ensure!(version == 1, "unsupported save version");
-        let rules: String =
-            db.query_row("SELECT rules FROM head WHERE singleton=1", [], |r| r.get(0))?;
-        ensure!(rules == hash(RULES), "rules mismatch");
-        Ok(Self { db })
+        let origin = match version {
+            1 => State::Pool(Snapshot::genesis()),
+            2 => {
+                let original: String =
+                    db.query_row("SELECT state FROM origin WHERE singleton=1", [], |r| {
+                        r.get(0)
+                    })?;
+                let world: Ecology = serde_json::from_str(&original)?;
+                let seed = u64::try_from(world.seed)?;
+                ensure!(world == Ecology::genesis(seed), "invalid ecology origin");
+                State::Ecology(world)
+            }
+            _ => bail!("unsupported save version"),
+        };
+        let state = read_head(&db)?;
+        ensure!(state.rules() == origin.rules(), "rules mismatch");
+        if let (State::Ecology(head), State::Ecology(initial)) = (&state, &origin) {
+            ensure!(head.seed == initial.seed, "seed mismatch");
+        }
+        Ok(Self { db, origin })
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
+        self.current()?.pool()
+    }
+
+    pub fn current(&self) -> Result<State> {
         read_head(&self.db)
     }
 
@@ -111,7 +146,7 @@ impl Store {
                 return Ok(());
             }
             audit["candidate_state"] = json!("rejected");
-            if read_head(&tx)? != w {
+            if read_head(&tx)?.pool()? != w {
                 audit["candidate_state"] = json!("expired");
                 bail!("E_EXPIRED");
             }
@@ -195,11 +230,19 @@ impl Store {
     }
 
     pub fn step(&mut self) -> Result<Snapshot> {
+        ensure!(
+            matches!(self.origin, State::Pool(_)),
+            "E_POOL_MODE_REQUIRED"
+        );
+        self.advance()?.pool()
+    }
+
+    pub fn advance(&mut self) -> Result<State> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let before = read_head(&tx)?;
-        let next = commit(&tx, &before, &before.tick())?;
+        let next = commit(&tx, &before, &before.tick()?)?;
         tx.commit()?;
         Ok(next)
     }
@@ -221,7 +264,7 @@ impl Store {
             return Ok(revision);
         }
         let entry: Registered = serde_json::from_str(&record)?;
-        let before = read_head(&tx)?;
+        let before = read_head(&tx)?.pool()?;
         if state != "registered" || entry.experiment.snapshot != before.digest() {
             tx.execute("UPDATE candidate SET state='expired' WHERE id=?1", [id])?;
             tx.commit()?;
@@ -236,20 +279,24 @@ impl Store {
             candidate: id.into(),
             grant: "local-player.engineer.v1".into(),
         };
-        let after = commit(&tx, &before, &delta)?;
+        let after = commit(&tx, &State::Pool(before), &delta)?;
         tx.execute(
             "UPDATE candidate SET state='admitted', admitted_revision=?1 WHERE id=?2",
-            params![after.revision, id],
+            params![after.revision(), id],
         )?;
         tx.commit()?;
-        Ok(after.revision)
+        Ok(after.revision())
+    }
+
+    pub fn replay(&mut self) -> Result<Snapshot> {
+        self.recover()?.pool()
     }
 
     // One SQLite read transaction fixes both the event range and the head
     // while another connection may be committing the next tick.
-    pub fn replay(&mut self) -> Result<Snapshot> {
+    pub fn recover(&mut self) -> Result<State> {
         let tx = self.db.transaction()?;
-        let mut w = Snapshot::genesis();
+        let mut w = self.origin.clone();
         {
             let mut statement = tx.prepare(
                 "SELECT revision,before_hash,delta,after_hash FROM event ORDER BY revision",
@@ -264,7 +311,7 @@ impl Store {
                 let d: Delta = serde_json::from_str(&r.get::<_, String>(2)?)?;
                 w = w.apply(&d)?;
                 ensure!(
-                    w.revision == rev && w.digest() == r.get::<_, String>(3)?,
+                    w.revision() == rev && w.digest() == r.get::<_, String>(3)?,
                     "broken event at {rev}"
                 );
             }
@@ -274,17 +321,25 @@ impl Store {
     }
 }
 
-fn read_head(db: &Connection) -> Result<Snapshot> {
-    let text: String =
-        db.query_row("SELECT state FROM head WHERE singleton=1", [], |r| r.get(0))?;
-    Ok(serde_json::from_str(&text)?)
+fn read_head(db: &Connection) -> Result<State> {
+    let (text, rules): (String, String) =
+        db.query_row("SELECT state,rules FROM head WHERE singleton=1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    if rules == hash(RULES) {
+        Ok(State::Pool(serde_json::from_str(&text)?))
+    } else if rules == hash(ecology::RULES) {
+        Ok(State::Ecology(serde_json::from_str(&text)?))
+    } else {
+        bail!("rules mismatch")
+    }
 }
-fn commit(tx: &rusqlite::Transaction<'_>, before: &Snapshot, delta: &Delta) -> Result<Snapshot> {
+fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Result<State> {
     let after = before.apply(delta)?;
     tx.execute(
         "INSERT INTO event VALUES(?1,?2,?3,?4,?5)",
         params![
-            after.revision,
+            after.revision(),
             before.digest(),
             serde_json::to_string(delta)?,
             after.digest(),

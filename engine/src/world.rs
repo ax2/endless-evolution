@@ -17,7 +17,7 @@ pub fn genome(rate: u8) -> String {
 }
 
 // Quantities cross the save/query boundary as canonical decimal strings.
-mod decimal {
+pub(crate) mod decimal {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
     pub fn serialize<S: Serializer>(value: &u128, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&value.to_string())
@@ -66,6 +66,7 @@ impl Snapshot {
     pub fn apply(&self, d: &Delta) -> Result<Self> {
         let mut next = self.clone();
         let (amount, destination) = match d {
+            Delta::Ecology { .. } => anyhow::bail!("delta does not match pool rules"),
             Delta::Uptake { amount } => (*amount, &mut next.biomass),
             Delta::Edit {
                 amount,
@@ -108,6 +109,9 @@ impl Snapshot {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Delta {
+    Ecology {
+        tick: crate::ecology::Tick,
+    },
     Uptake {
         #[serde(with = "decimal")]
         amount: u128,
@@ -121,6 +125,58 @@ pub enum Delta {
         candidate: String,
         grant: String,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum State {
+    Pool(Snapshot),
+    Ecology(crate::ecology::Ecology),
+}
+
+impl State {
+    pub fn revision(&self) -> u64 {
+        match self {
+            Self::Pool(w) => w.revision,
+            Self::Ecology(w) => w.revision,
+        }
+    }
+
+    pub fn rules(&self) -> &'static str {
+        match self {
+            Self::Pool(_) => RULES,
+            Self::Ecology(_) => crate::ecology::RULES,
+        }
+    }
+
+    pub fn digest(&self) -> String {
+        match self {
+            Self::Pool(w) => w.digest(),
+            Self::Ecology(w) => hash(serde_json::to_vec(&(hash(self.rules()), w)).unwrap()),
+        }
+    }
+
+    pub(crate) fn pool(self) -> Result<Snapshot> {
+        match self {
+            Self::Pool(w) => Ok(w),
+            Self::Ecology(_) => anyhow::bail!("E_POOL_MODE_REQUIRED"),
+        }
+    }
+
+    pub(crate) fn tick(&self) -> Result<Delta> {
+        match self {
+            Self::Pool(w) => Ok(w.tick()),
+            Self::Ecology(w) => Ok(Delta::Ecology { tick: w.plan()? }),
+        }
+    }
+
+    pub(crate) fn apply(&self, delta: &Delta) -> Result<Self> {
+        match (self, delta) {
+            (Self::Ecology(w), Delta::Ecology { tick }) => Ok(Self::Ecology(w.apply(tick)?)),
+            (Self::Pool(w), _) => Ok(Self::Pool(w.apply(delta)?)),
+            _ => anyhow::bail!("delta does not match world rules"),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]

@@ -2,14 +2,20 @@ use anyhow::{Result, bail, ensure};
 use endless_evolution::{
     gateway::{Fixed, Ollama, Recording},
     store::Store,
-    world::{self, Snapshot},
+    world::{self, State},
 };
 use serde_json::{Value, json};
 use std::{env, path::Path, time::Duration};
 
-const USAGE: &str = "endless-evolution <save.db> init | query | step | replay | propose fixed | propose live MODEL | propose recorded TAPE | audit REQUEST | tape REQUEST | event REV | candidate ID | admit ID --authorize";
-fn view(w: Snapshot) -> Value {
-    json!({"state":w,"hash":w.digest(),"genome":world::genome(w.uptake_rate),"unit":"game_material_quantum"})
+const USAGE: &str = "endless-evolution <save.db> init [ecology [SEED]] | query | step | replay | propose fixed | propose live MODEL | propose recorded TAPE | audit REQUEST | tape REQUEST | event REV | candidate ID | admit ID --authorize";
+fn view(state: State) -> Value {
+    let hash = state.digest();
+    match state {
+        State::Pool(w) => {
+            json!({"state":w,"hash":hash,"genome":world::genome(w.uptake_rate),"unit":"game_material_quantum"})
+        }
+        State::Ecology(w) => json!({"state":w,"hash":hash,"profile":"ecology.v1"}),
+    }
 }
 fn run(args: &[String]) -> Result<Value> {
     let [path, cmd, rest @ ..] = args else {
@@ -17,14 +23,20 @@ fn run(args: &[String]) -> Result<Value> {
     };
     let path = Path::new(path);
     let args: Vec<_> = rest.iter().map(String::as_str).collect();
-    if cmd == "init" && args.is_empty() {
-        return Ok(view(Store::create(path)?.snapshot()?));
+    if cmd == "init" {
+        let db = match args.as_slice() {
+            [] => Store::create(path)?,
+            ["ecology"] => Store::create_ecology(path, 0)?,
+            ["ecology", seed] => Store::create_ecology(path, seed.parse()?)?,
+            _ => bail!(USAGE),
+        };
+        return Ok(view(db.current()?));
     }
     let mut db = Store::open(path, matches!(cmd.as_str(), "admit" | "step" | "propose"))?;
     match (cmd.as_str(), args.as_slice()) {
-        ("query", []) => Ok(view(db.snapshot()?)),
-        ("replay", []) => Ok(view(db.replay()?)),
-        ("step", []) => Ok(view(db.step()?)),
+        ("query", []) => Ok(view(db.current()?)),
+        ("replay", []) => Ok(view(db.recover()?)),
+        ("step", []) => Ok(view(db.advance()?)),
         ("propose", ["fixed"]) => db.propose(&Fixed),
         ("propose", ["recorded", file]) => db.propose(&Recording(file.into())),
         ("propose", ["live", model]) => {

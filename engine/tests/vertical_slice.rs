@@ -1,9 +1,10 @@
 use anyhow::{Result, bail};
 use endless_evolution::{
+    ecology::Ecology,
     gateway::{self, Fixed, Ollama, Provider, Recording, Tape},
     store::Store,
     validation,
-    world::{Snapshot, genome, hash},
+    world::{Snapshot, State, genome, hash},
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -15,6 +16,119 @@ use std::{
 };
 
 struct Save(PathBuf);
+
+#[test]
+fn ecology_birth_records_mutation_and_inherits_rate() -> Result<()> {
+    let save = Save::new();
+    let mut db = Store::create_ecology(&save.db(), 2)?;
+    let State::Ecology(first) = db.advance()? else {
+        panic!("expected ecology")
+    };
+    assert_eq!(
+        (first.substrate, first.usable_work, first.heat),
+        (28, 21, 3)
+    );
+    assert_eq!(
+        (first.cells[&1].reserve, first.cells[&2].uptake_rate),
+        (0, 3)
+    );
+    let event = db.event(1)?;
+    let tick = &event["delta"]["tick"];
+    assert_eq!(tick["assimilations"], json!({"1":2}));
+    let birth = &tick["births"][0];
+    assert_eq!(
+        (birth["parent_id"].as_u64(), birth["child_id"].as_u64()),
+        (Some(1), Some(2))
+    );
+    assert_eq!(birth["mutation_draw"], 172);
+    assert_ne!(birth["parent_genome"], birth["child_genome"]);
+    let State::Ecology(second) = db.advance()? else {
+        panic!("expected ecology")
+    };
+    assert_eq!(
+        (second.substrate, second.usable_work, second.heat),
+        (18, 14, 10)
+    );
+    assert_eq!(second.cells.len(), 4);
+    assert_eq!(second.cells[&2].reserve, 1);
+    assert_eq!(
+        db.event(2)?["delta"]["tick"]["assimilations"],
+        json!({"1":2,"2":3})
+    );
+    drop(db);
+    let mut loaded = Store::open(&save.db(), false)?;
+    assert_eq!(loaded.recover()?, State::Ecology(second));
+    Ok(())
+}
+
+#[test]
+fn seeded_ecology_resumes_and_conserves_matter_and_energy_through_exhaustion() -> Result<()> {
+    let a = Save::new();
+    let b = Save::new();
+    let mut continuous = Store::create_ecology(&a.db(), 0)?;
+    let mut resumed = Store::create_ecology(&b.db(), 0)?;
+    for rev in 1..=12 {
+        let State::Ecology(state) = continuous.advance()? else {
+            panic!("expected ecology")
+        };
+        assert_eq!(
+            state.substrate
+                + state
+                    .cells
+                    .values()
+                    .map(|c| 4 + 2 * c.reserve)
+                    .sum::<u128>(),
+            36
+        );
+        assert_eq!(state.usable_work + state.heat, 24);
+        assert_eq!(resumed.advance()?, State::Ecology(state));
+        assert_eq!(continuous.event(rev)?, resumed.event(rev)?);
+        drop(resumed);
+        resumed = Store::open(&b.db(), true)?;
+    }
+    let initial = continuous.event(1)?;
+    let birth = &initial["delta"]["tick"]["births"][0];
+    assert_eq!(birth["mutation_draw"], 114);
+    assert_eq!(birth["child_rate"], 2);
+    assert_eq!(birth["parent_genome"], birth["child_genome"]);
+    assert_eq!(
+        continuous.event(12)?["delta"]["tick"],
+        json!({"assimilations":{},"births":[]})
+    );
+    assert_eq!(resumed.recover()?, continuous.current()?);
+    assert!(resumed.propose(&Fixed).is_err());
+    assert_eq!(resumed.current()?.revision(), 12);
+    Ok(())
+}
+
+#[test]
+fn failed_ecology_commit_gives_same_birth_on_retry_and_invalid_lineage_fails_replay() -> Result<()>
+{
+    let save = Save::new();
+    let mut db = Store::create_ecology(&save.db(), 2)?;
+    let sql = Connection::open(save.db())?;
+    sql.execute_batch("CREATE TRIGGER stop_head BEFORE UPDATE ON head BEGIN SELECT RAISE(ABORT,'failure injection'); END;")?;
+    assert!(db.advance().is_err());
+    assert_eq!(db.recover()?, State::Ecology(Ecology::genesis(2)));
+    assert!(db.event(1).is_err());
+    sql.execute_batch("DROP TRIGGER stop_head")?;
+    db.advance()?;
+    let event = db.event(1)?;
+    assert_eq!(event["delta"]["tick"]["births"][0]["mutation_draw"], 172);
+    let mut invalid = event["delta"].clone();
+    invalid["tick"]["births"][0]["parent_id"] = json!(2);
+    sql.execute(
+        "UPDATE event SET delta=?1 WHERE revision=1",
+        [invalid.to_string()],
+    )?;
+    assert!(
+        db.recover()
+            .unwrap_err()
+            .to_string()
+            .contains("invalid birth lineage")
+    );
+    Ok(())
+}
 impl Save {
     fn new() -> Self {
         static ID: AtomicU64 = AtomicU64::new(0);
