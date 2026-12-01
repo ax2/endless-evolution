@@ -2,6 +2,7 @@ use crate::body::{self, Scenario};
 use crate::challenge::{self, Action, Challenge};
 use crate::commons;
 use crate::ecology::{self, Ecology};
+use crate::evolution;
 use crate::gateway::{self, Provider, Registered, Tape};
 use crate::regions::{self, RegionalWorld};
 use crate::workshop;
@@ -82,6 +83,10 @@ struct SavedEvent {
 }
 
 impl Store {
+    pub fn create_evolution(path: &Path) -> Result<Self> {
+        Self::initialize(path, State::Evolution(evolution::World::genesis()))
+    }
+
     pub fn create(path: &Path) -> Result<Self> {
         Self::initialize(path, State::Pool(Snapshot::genesis()))
     }
@@ -156,6 +161,7 @@ impl Store {
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let state = read_head(&db)?;
         let origin = match (version, &state) {
+            (2, State::Evolution(_)) => State::Evolution(evolution::World::genesis()),
             (1, State::Pool(_)) => State::Pool(Snapshot::genesis()),
             (2, State::Ecology(w)) => State::Ecology(Ecology::genesis(u64::try_from(w.seed)?)),
             (2, State::Regions(w)) => {
@@ -335,6 +341,75 @@ impl Store {
         let next = commit(&tx, &before, &before.tick()?)?;
         tx.commit()?;
         Ok(next)
+    }
+
+    pub fn evolve(&mut self, proposal: Option<evolution::Proposal>) -> Result<State> {
+        let origin_hash = self.origin.digest();
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before = read_head(&tx)?;
+        let State::Evolution(w) = &before else {
+            bail!("E_EVOLUTION_REQUIRED")
+        };
+        let proposal = if let Some(proposal) = proposal {
+            let tick = proposal.context.observed_tick;
+            let observed = if tick == 0 {
+                Some(origin_hash)
+            } else if tick <= w.tick {
+                tx.query_row(
+                    "SELECT after_hash FROM event WHERE revision=?1",
+                    [tick],
+                    |row| row.get(0),
+                )
+                .optional()?
+            } else {
+                None
+            };
+            (Some(&proposal.context.snapshot) == observed.as_ref()).then_some(proposal)
+        } else {
+            None
+        };
+        let next = commit(
+            &tx,
+            &before,
+            &Delta::Evolution {
+                turn: w.plan(proposal)?,
+            },
+        )?;
+        tx.commit()?;
+        Ok(next)
+    }
+
+    pub fn evolution_timeline(&self, through: u64) -> Result<Vec<Value>> {
+        let mut statement = self.db.prepare(
+            "SELECT revision,delta FROM event WHERE revision BETWEEN ?1 AND ?2 ORDER BY revision DESC",
+        )?;
+        let rows = statement.query_map(params![through.saturating_sub(127), through], |row| {
+            Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut timeline = Vec::new();
+        for row in rows {
+            let (tick, raw) = row?;
+            let Delta::Evolution { turn } = serde_json::from_str(&raw)? else {
+                bail!("unexpected event in evolution timeline");
+            };
+            for effect in turn.effects.into_iter().rev() {
+                if tick < through.saturating_sub(8)
+                    && matches!(
+                        effect,
+                        evolution::Effect::Birth {
+                            model_assisted: false,
+                            ..
+                        } | evolution::Effect::Death { .. }
+                    )
+                {
+                    continue;
+                }
+                timeline.push(json!({"tick":tick,"effect":effect}));
+            }
+        }
+        Ok(timeline)
     }
 
     pub fn play_turn(&mut self, expected: &str, action: Action) -> Result<State> {
@@ -606,6 +681,33 @@ impl Store {
                 let rev = event.revision;
                 ensure!(w.digest() == event.before, "broken event parent at {rev}");
                 let d: Delta = serde_json::from_str(&event.raw)?;
+                if let Delta::Evolution {
+                    turn:
+                        evolution::Turn {
+                            proposal: Some(proposal),
+                            ..
+                        },
+                } = &d
+                {
+                    let observed_tick = proposal.context.observed_tick;
+                    let bound_hash = if observed_tick == 0 {
+                        self.origin.digest()
+                    } else {
+                        ensure!(
+                            observed_tick <= w.revision(),
+                            "model observation is from the future"
+                        );
+                        tx.query_row(
+                            "SELECT after_hash FROM event WHERE revision=?1",
+                            [observed_tick],
+                            |row| row.get(0),
+                        )?
+                    };
+                    ensure!(
+                        bound_hash == proposal.context.snapshot,
+                        "model observation hash mismatch"
+                    );
+                }
                 w = w.apply(&d)?;
                 ensure!(
                     w.revision() == rev && w.digest() == event.after,
@@ -628,7 +730,11 @@ fn read_head(db: &Connection) -> Result<State> {
 }
 
 fn decode_state(text: &str, rules: &str) -> Result<State> {
-    if rules == hash(RULES) {
+    if rules == hash(evolution::RULES) {
+        let w: evolution::World = serde_json::from_str(text)?;
+        w.validate()?;
+        Ok(State::Evolution(w))
+    } else if rules == hash(RULES) {
         Ok(State::Pool(serde_json::from_str(text)?))
     } else if rules == hash(ecology::RULES) {
         Ok(State::Ecology(serde_json::from_str(text)?))

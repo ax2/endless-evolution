@@ -1,3 +1,4 @@
+use crate::evolution_run::RunningWorld;
 use anyhow::{Context, Result, anyhow, ensure};
 use endless_evolution::{
     body::{self, Scenario},
@@ -17,6 +18,9 @@ use std::{
 };
 use tiny_http::{Header, Method, Request, Response, Server};
 
+const EVOLUTION_INDEX: &str = include_str!("../web/evolution.html");
+const EVOLUTION_STYLE: &str = include_str!("../web/evolution.css");
+const EVOLUTION_SCRIPT: &str = include_str!("../web/evolution.js");
 const INDEX: &str = include_str!("../web/index.html");
 const STYLE: &str = include_str!("../web/style.css");
 const SCRIPT: &str = include_str!("../web/app.js");
@@ -58,6 +62,7 @@ fn run(directory: &Path, listener: TcpListener, ready: impl FnOnce(&str)) -> Res
     let mut body = Session::open(directory, Chapter::Body)?;
     let mut commons = Session::open(directory, Chapter::Commons)?;
     let mut workshop = Session::open(directory, Chapter::Workshop)?;
+    let evolution = RunningWorld::open(directory)?;
     let url = format!("http://{address}/");
     println!("无尽演化 · 打开 {url}");
     println!("存档目录 {}", directory.display());
@@ -75,7 +80,7 @@ fn run(directory: &Path, listener: TcpListener, ready: impl FnOnce(&str)) -> Res
         } else {
             &mut session
         };
-        let (status, mime, body) = selected.handle(&mut request, &address);
+        let (status, mime, body) = selected.handle(&mut request, &address, &evolution);
         let mut response = Response::from_string(body).with_status_code(status);
         for (name, value) in [
             ("Content-Type", mime),
@@ -225,7 +230,12 @@ impl Session {
         Ok(result)
     }
 
-    fn handle(&mut self, r: &mut Request, address: &str) -> (u16, &'static str, String) {
+    fn handle(
+        &mut self,
+        r: &mut Request,
+        address: &str,
+        evolution: &RunningWorld,
+    ) -> (u16, &'static str, String) {
         const JSON: &str = "application/json; charset=utf-8";
         let header = |name: &'static str| {
             r.headers()
@@ -267,7 +277,26 @@ impl Session {
             .or_else(|| path.strip_prefix("/api/workshop/"))
             .or_else(|| path.strip_prefix("/api/"));
         match (r.method(), path, api) {
-            (&Method::Get, "/", _) => return (200, "text/html; charset=utf-8", INDEX.into()),
+            (&Method::Get, "/" | "/evolution", _) => {
+                return (200, "text/html; charset=utf-8", EVOLUTION_INDEX.into());
+            }
+            (&Method::Get, "/evolution.css", _) => {
+                return (200, "text/css; charset=utf-8", EVOLUTION_STYLE.into());
+            }
+            (&Method::Get, "/evolution.js", _) => {
+                return (
+                    200,
+                    "text/javascript; charset=utf-8",
+                    EVOLUTION_SCRIPT.into(),
+                );
+            }
+            (&Method::Get, "/api/evolution", _) => {
+                return match evolution.view() {
+                    Ok(view) => (200, JSON, view.to_string()),
+                    Err(error) => (500, JSON, json!({"error":error.to_string()}).to_string()),
+                };
+            }
+            (&Method::Get, "/bay", _) => return (200, "text/html; charset=utf-8", INDEX.into()),
             (&Method::Get, "/body", _) => {
                 return (200, "text/html; charset=utf-8", BODY_INDEX.into());
             }

@@ -38,7 +38,7 @@ pub fn prompt(w: &Snapshot) -> String {
         "rate":w.uptake_rate,"pool":w.pool.to_string(),"schema":task_schema()}).to_string()
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tape {
     pub provider: String,
@@ -119,34 +119,91 @@ impl Provider for Ollama {
         "live_model"
     }
     fn fetch(&self, _: &Snapshot, p: &str) -> Result<Tape> {
-        let payload = json!({"model":self.model,"stream":false,"format":task_schema(),
+        self.complete(p, task_schema())
+    }
+}
+
+impl Ollama {
+    pub fn complete(&self, p: &str, schema: Value) -> Result<Tape> {
+        let payload = json!({"model":self.model,"stream":false,"format":schema,
             "options":{"num_predict":TOKENS,"temperature":0},
             "messages":[{"role":"user","content":p}]});
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(self.timeout))
-            .proxy(None)
-            .max_redirects(0)
-            .build()
-            .new_agent();
-        let started = Instant::now();
-        let raw = (|| -> std::result::Result<Vec<u8>, ureq::Error> {
-            agent
-                .post(format!("http://127.0.0.1:{}/api/chat", self.port))
-                .header("Content-Type", "application/json")
-                .send(payload.to_string())?
-                .body_mut()
-                .with_config()
-                .limit(LIMIT)
-                .read_to_vec()
-        })()
-        .map_err(|e| match e {
-            ureq::Error::Timeout(_) => anyhow::anyhow!("E_TIMEOUT"),
-            ureq::Error::BodyExceedsLimit(_) => anyhow::anyhow!("E_BUDGET"),
-            _ => anyhow::anyhow!("E_PROVIDER: {e}"),
-        })?;
-        ensure!(started.elapsed() <= self.timeout, "E_TIMEOUT");
-        Ok(Tape::new("ollama", p, String::from_utf8(raw)?))
+        let raw = local_chat(self.port, "/api/chat", payload, self.timeout)?;
+        Ok(Tape::new("ollama", p, raw))
     }
+}
+
+pub fn llama_chat(
+    port: u16,
+    model: &str,
+    p: &str,
+    schema: Value,
+    timeout: Duration,
+) -> Result<Tape> {
+    let payload = json!({"model":model,"stream":false,"max_tokens":TOKENS,"temperature":0,
+        "response_format":{"type":"json_schema","schema":schema},
+        "messages":[{"role":"user","content":p}]});
+    let raw = local_chat(port, "/v1/chat/completions", payload, timeout)?;
+    Ok(Tape::new("llama.cpp", p, raw))
+}
+
+fn local_chat(port: u16, endpoint: &str, payload: Value, timeout: Duration) -> Result<String> {
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .proxy(None)
+        .max_redirects(0)
+        .build()
+        .new_agent();
+    let started = Instant::now();
+    let raw = (|| -> std::result::Result<Vec<u8>, ureq::Error> {
+        agent
+            .post(format!("http://127.0.0.1:{port}{endpoint}"))
+            .header("Content-Type", "application/json")
+            .send(payload.to_string())?
+            .body_mut()
+            .with_config()
+            .limit(LIMIT)
+            .read_to_vec()
+    })()
+    .map_err(|e| match e {
+        ureq::Error::Timeout(_) => anyhow::anyhow!("E_TIMEOUT"),
+        ureq::Error::BodyExceedsLimit(_) => anyhow::anyhow!("E_BUDGET"),
+        _ => anyhow::anyhow!("E_PROVIDER: {e}"),
+    })?;
+    ensure!(started.elapsed() <= timeout, "E_TIMEOUT");
+    Ok(String::from_utf8(raw)?)
+}
+
+pub fn receive_llama(tape: &Tape, p: &str) -> Result<Received> {
+    #[derive(Deserialize)]
+    struct Completion {
+        model: String,
+        choices: Vec<Choice>,
+        usage: Usage,
+    }
+    #[derive(Deserialize)]
+    struct Choice {
+        finish_reason: String,
+        message: Message,
+    }
+    #[derive(Deserialize)]
+    struct Usage {
+        prompt_tokens: u64,
+        completion_tokens: u64,
+    }
+    tape.check(p)?;
+    let r: Completion = serde_json::from_str(&tape.raw).context("E_PROVIDER_FORMAT")?;
+    ensure!(r.choices.len() == 1, "E_PROVIDER_FORMAT");
+    ensure!(!r.model.trim().is_empty(), "E_PROVIDER_MODEL");
+    ensure!(r.usage.completion_tokens <= TOKENS, "E_BUDGET");
+    let choice = r.choices.into_iter().next().unwrap();
+    ensure!(choice.finish_reason == "stop", "E_INCOMPLETE");
+    Ok(Received {
+        model: r.model,
+        tokens_in: Some(r.usage.prompt_tokens),
+        tokens_out: Some(r.usage.completion_tokens),
+        content: choice.message.content,
+    })
 }
 
 #[derive(Deserialize)]

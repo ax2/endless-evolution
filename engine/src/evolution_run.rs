@@ -1,0 +1,216 @@
+use anyhow::{Context as _, Result, bail};
+use endless_evolution::{
+    evolution::{Context, Proposal, World},
+    gateway::{self, Ollama},
+    store::Store,
+    world::State,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::Duration,
+};
+
+const TICK: Duration = Duration::from_secs(1);
+const RESEARCH: Duration = Duration::from_secs(6);
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum ModelStatus {
+    Discovering,
+    Disabled,
+    Unavailable,
+    NoPopulation,
+    AwaitingBirth,
+    Thinking { model: String, tick: u64 },
+    Submitted { model: String, tick: u64 },
+    Failed { model: String },
+}
+
+pub struct RunningWorld {
+    path: PathBuf,
+    active: Arc<Mutex<Option<String>>>,
+    model: Arc<Mutex<ModelStatus>>,
+}
+
+impl RunningWorld {
+    pub fn open(directory: &Path) -> Result<Self> {
+        fs::create_dir_all(directory)?;
+        let path = directory.join("evolution.db");
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(directory.join("evolution.lock"))?;
+        lock.try_lock()
+            .context("同一存档的演化世界已在运行或无法加锁")?;
+        let mut store = if path.try_exists()? {
+            Store::open(&path, true)?
+        } else {
+            Store::create_evolution(&path)?
+        };
+        current(&store)?;
+        let (send, receive) = mpsc::sync_channel(1);
+        let active = Arc::new(Mutex::new(None));
+        let error = active.clone();
+        thread::Builder::new()
+            .name("world-clock".into())
+            .spawn(move || {
+                let _lock = lock;
+                loop {
+                    thread::sleep(TICK);
+                    if let Err(e) = store.evolve(receive.try_recv().ok()) {
+                        eprintln!("演化时钟已暂停：{e:#}");
+                        *error.lock().unwrap() = Some(e.to_string());
+                        break;
+                    }
+                }
+            })?;
+        let model = Arc::new(Mutex::new(ModelStatus::Discovering));
+        if env::var("EE_NO_MODEL").as_deref() == Ok("1") {
+            *model.lock().unwrap() = ModelStatus::Disabled;
+        } else {
+            let path = path.clone();
+            let status = model.clone();
+            thread::Builder::new()
+                .name("model-research".into())
+                .spawn(move || research_loop(&path, &status, send))?;
+        }
+        Ok(Self {
+            path,
+            active,
+            model,
+        })
+    }
+
+    pub fn view(&self) -> Result<Value> {
+        let store = Store::open(&self.path, false)?;
+        let w = current(&store)?;
+        let model = self.model.lock().unwrap().clone();
+        let paused = self.active.lock().unwrap().is_some();
+        Ok(
+            json!({"scale":w.scale(),"state":w,"hash":w.digest(),"model":model,"paused":paused,
+            "timeline":store.evolution_timeline(w.tick)?}),
+        )
+    }
+}
+
+fn current(store: &Store) -> Result<World> {
+    let State::Evolution(w) = store.current()? else {
+        bail!("E_EVOLUTION_REQUIRED")
+    };
+    Ok(w)
+}
+
+fn research_loop(path: &Path, status: &Mutex<ModelStatus>, send: mpsc::SyncSender<Proposal>) {
+    let llama = env::var_os("EE_LLAMA_PORT").is_some();
+    let (port_var, model_var) = if llama {
+        ("EE_LLAMA_PORT", "EE_LLAMA_MODEL")
+    } else {
+        ("EE_OLLAMA_PORT", "EE_OLLAMA_MODEL")
+    };
+    let port = env::var(port_var)
+        .ok()
+        .map(|p| p.parse::<u16>())
+        .transpose();
+    let Ok(port) = port else {
+        *status.lock().unwrap() = ModelStatus::Unavailable;
+        return;
+    };
+    let port = port.unwrap_or(11434);
+    let configured = env::var(model_var).ok().filter(|s| !s.trim().is_empty());
+    loop {
+        let result = Store::open(path, false).and_then(|store| current(&store));
+        if let Ok(world) = result {
+            let outcome = match world.research() {
+                None if world.awaiting_birth() => ModelStatus::AwaitingBirth,
+                None => ModelStatus::NoPopulation,
+                Some(context) => match configured.clone().or_else(|| discover(port, llama)) {
+                    None => ModelStatus::Unavailable,
+                    Some(model) => {
+                        let tick = context.observed_tick;
+                        *status.lock().unwrap() = ModelStatus::Thinking {
+                            model: model.clone(),
+                            tick,
+                        };
+                        match propose(&model, port, llama, context) {
+                            Ok((proposal, model)) => match send.try_send(proposal) {
+                                Ok(()) => ModelStatus::Submitted { model, tick },
+                                Err(mpsc::TrySendError::Disconnected(_)) => break,
+                                Err(mpsc::TrySendError::Full(_)) => ModelStatus::Failed { model },
+                            },
+                            Err(_) => ModelStatus::Failed { model },
+                        }
+                    }
+                },
+            };
+            *status.lock().unwrap() = outcome;
+        }
+        thread::sleep(RESEARCH);
+    }
+}
+
+fn propose(model: &str, port: u16, llama: bool, context: Context) -> Result<(Proposal, String)> {
+    let timeout = Duration::from_secs(60);
+    let prompt = context.prompt();
+    let tape = if llama {
+        gateway::llama_chat(port, model, &prompt, Context::schema(), timeout)?
+    } else {
+        Ollama {
+            model: model.into(),
+            port,
+            timeout,
+        }
+        .complete(&prompt, Context::schema())?
+    };
+    let proposal = Proposal { context, tape };
+    let (model, _) = proposal.read()?;
+    Ok((proposal, model))
+}
+
+fn discover(port: u16, llama: bool) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Tags {
+        models: Vec<Tag>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Tag {
+        #[serde(alias = "id")]
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct LlamaModels {
+        data: Vec<Tag>,
+    }
+    let endpoint = if llama { "/v1/models" } else { "/api/tags" };
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(2)))
+        .proxy(None)
+        .max_redirects(0)
+        .build()
+        .new_agent();
+    let mut response = agent
+        .get(format!("http://127.0.0.1:{port}{endpoint}"))
+        .call()
+        .ok()?;
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(65_536)
+        .read_to_vec()
+        .ok()?;
+    let tags = if llama {
+        serde_json::from_slice::<LlamaModels>(&bytes).ok()?.data
+    } else {
+        serde_json::from_slice::<Tags>(&bytes).ok()?.models
+    };
+    tags.into_iter()
+        .map(|tag| tag.name)
+        .filter(|name| !name.trim().is_empty() && name.len() <= 128)
+        .min()
+}

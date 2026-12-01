@@ -71,6 +71,7 @@ impl Snapshot {
             | Delta::Challenge { .. }
             | Delta::Body { .. }
             | Delta::Commons { .. }
+            | Delta::Evolution { .. }
             | Delta::Workshop { .. } => {
                 anyhow::bail!("delta does not match pool rules")
             }
@@ -116,6 +117,9 @@ impl Snapshot {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Delta {
+    Evolution {
+        turn: crate::evolution::Turn,
+    },
     Workshop {
         turn: crate::workshop::Turn,
     },
@@ -152,6 +156,7 @@ pub enum Delta {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum State {
+    Evolution(crate::evolution::World),
     Workshop(crate::workshop::Scenario),
     Commons(crate::commons::Scenario),
     Body(crate::body::Scenario),
@@ -164,6 +169,7 @@ pub enum State {
 impl State {
     pub fn revision(&self) -> u64 {
         match self {
+            Self::Evolution(w) => w.tick,
             Self::Pool(w) => w.revision,
             Self::Ecology(w) => w.revision,
             Self::Regions(w) => w.revision,
@@ -176,6 +182,7 @@ impl State {
 
     pub fn rules(&self) -> &'static str {
         match self {
+            Self::Evolution(_) => crate::evolution::RULES,
             Self::Pool(_) => RULES,
             Self::Ecology(_) => crate::ecology::RULES,
             Self::Regions(_) => crate::regions::RULES,
@@ -188,6 +195,7 @@ impl State {
 
     pub fn digest(&self) -> String {
         match self {
+            Self::Evolution(w) => w.digest(),
             Self::Pool(w) => w.digest(),
             Self::Ecology(w) => hash(serde_json::to_vec(&(hash(self.rules()), w)).unwrap()),
             Self::Regions(w) => hash(serde_json::to_vec(&(hash(self.rules()), w)).unwrap()),
@@ -207,6 +215,9 @@ impl State {
 
     pub(crate) fn tick(&self) -> Result<Delta> {
         match self {
+            Self::Evolution(w) => Ok(Delta::Evolution {
+                turn: w.plan(None)?,
+            }),
             Self::Pool(w) => Ok(w.tick()),
             Self::Ecology(w) => Ok(Delta::Ecology { tick: w.plan()? }),
             Self::Regions(w) => Ok(Delta::Regions { tick: w.plan()? }),
@@ -218,6 +229,7 @@ impl State {
 
     pub(crate) fn apply(&self, delta: &Delta) -> Result<Self> {
         match (self, delta) {
+            (Self::Evolution(w), Delta::Evolution { turn }) => Ok(Self::Evolution(w.apply(turn)?)),
             (Self::Workshop(w), Delta::Workshop { turn }) => Ok(Self::Workshop(w.apply(turn)?)),
             (Self::Commons(w), Delta::Commons { turn }) => Ok(Self::Commons(w.apply(turn)?)),
             (Self::Body(w), Delta::Body { turn }) => Ok(Self::Body(w.apply(turn)?)),

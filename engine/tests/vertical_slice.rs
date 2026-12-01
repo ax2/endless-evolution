@@ -4,6 +4,7 @@ use endless_evolution::{
     challenge::Action,
     commons::{Action as CommonsAction, Cargo, Knowledge},
     ecology::Ecology,
+    evolution::{Context as EvolutionContext, Proposal},
     gateway::{self, Fixed, Ollama, Provider, Recording, Tape},
     regions::{Region, RegionId, RegionalWorld},
     store::{LabChapter, Store},
@@ -50,6 +51,7 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
     let mut child = Running(
         Command::new(executable)
             .env("EE_NO_BROWSER", "1")
+            .env("EE_NO_MODEL", "1")
             .current_dir(&scratch.0)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -73,7 +75,27 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
         .build()
         .new_agent();
     let page = agent.get(url).call()?.body_mut().read_to_string()?;
-    assert!(page.contains("双湾复苏"));
+    assert!(page.contains("世界概况") && page.contains("现场谱系"));
+    let clock = || -> Result<u64> {
+        let raw = agent
+            .get(format!("{url}api/evolution"))
+            .call()?
+            .body_mut()
+            .read_to_string()?;
+        Ok(serde_json::from_str::<Value>(&raw)?["state"]["tick"]
+            .as_u64()
+            .unwrap())
+    };
+    let before = clock()?;
+    std::thread::sleep(Duration::from_millis(2100));
+    assert!(clock()? > before);
+    assert!(portable.join("saves/evolution.db").is_file());
+    let bay = agent
+        .get(format!("{url}bay"))
+        .call()?
+        .body_mut()
+        .read_to_string()?;
+    assert!(bay.contains("双湾复苏"));
     let status = agent
         .get(format!("{url}api/session"))
         .call()?
@@ -85,6 +107,145 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
     );
     assert!(portable.join("saves/bay-1.db").is_file());
     assert!(!scratch.0.join("saves").exists());
+    Ok(())
+}
+
+#[test]
+fn single_world_reaches_a_second_star_without_actions_and_replays_its_lineage() -> Result<()> {
+    use std::collections::BTreeMap;
+    let save = Save::new();
+    let mut store = Store::create_evolution(&save.db())?;
+    let mut ancestors = BTreeMap::from([(1u64, None)]);
+    let mut launch = [None; 2];
+    let mut arrival = [None; 2];
+    let mut descendant = None;
+    let mut remote_birth = None;
+    for tick in 1..=1600 {
+        let State::Evolution(world) = store.evolve(None)? else {
+            unreachable!()
+        };
+        let event = store.event(tick)?;
+        for effect in event["delta"]["turn"]["effects"].as_array().unwrap() {
+            let id = effect["id"].as_u64();
+            match effect["kind"].as_str().unwrap() {
+                "birth" => {
+                    let id = id.unwrap();
+                    let parent = effect["parent"].as_u64().unwrap();
+                    assert!(ancestors.contains_key(&parent));
+                    assert_eq!(ancestors.insert(id, Some(parent)), None);
+                    if effect["planet"] == 2 {
+                        descendant.get_or_insert((tick, id));
+                    }
+                    let site = effect["planet"].as_u64().unwrap() as usize;
+                    if world.planets[site].galaxy > 0 {
+                        remote_birth.get_or_insert((tick, id));
+                    }
+                }
+                "departure" => {
+                    let from = effect["from"].as_u64().unwrap() as usize;
+                    if from < launch.len() {
+                        launch[from].get_or_insert((tick, id.unwrap()));
+                    }
+                }
+                "arrival" => {
+                    let from = effect["from"].as_u64().unwrap() as usize;
+                    if from < arrival.len() {
+                        arrival[from].get_or_insert((tick, id.unwrap()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if tick == 32 {
+            drop(store);
+            store = Store::open(&save.db(), true)?;
+        }
+        if remote_birth.is_some() {
+            break;
+        }
+    }
+    let (launched, aboard) = launch[0].expect("launch from home");
+    let (landed, passenger) = arrival[0].expect("first landing");
+    assert_eq!((landed, passenger), (launched + 5, aboard));
+    let (launched, aboard) = launch[1].expect("launch from second planet");
+    let (landed, passenger) = arrival[1].expect("interstellar landing");
+    assert_eq!((landed, passenger), (launched + 12, aboard));
+    let (born, mut cell) = descendant.expect("a descendant must reproduce after landing");
+    assert!(born >= landed);
+    let mut from_passenger = false;
+    while let Some(parent) = ancestors[&cell] {
+        from_passenger |= parent == passenger;
+        cell = parent;
+    }
+    assert!(from_passenger);
+    assert_eq!(cell, 1);
+    let head = store.current()?;
+    assert_eq!(store.recover()?, head);
+    let (far_tick, mut far_cell) = remote_birth.expect("lineage advances to a second galaxy");
+    while let Some(parent) = ancestors[&far_cell] {
+        far_cell = parent;
+    }
+    assert_eq!(far_cell, 1);
+    eprintln!(
+        "interstellar arrival at {landed}; first local birth at {born}; intergalactic birth at {far_tick}"
+    );
+    Ok(())
+}
+
+#[test]
+fn evolution_checks_actual_http_reply_and_records_one_heritable_edit() -> Result<()> {
+    let save = Save::new();
+    let mut store = Store::create_evolution(&save.db())?;
+    let State::Evolution(world) = store.current()? else {
+        unreachable!()
+    };
+    let context = world.research().unwrap();
+    let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
+    let port = server.server_addr().to_ip().unwrap().port();
+    let fixture = std::thread::spawn(move || {
+        let mut req = server.recv().unwrap();
+        assert_eq!(req.url(), "/api/chat");
+        let mut raw = String::new();
+        req.as_reader().read_to_string(&mut raw).unwrap();
+        let request: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(request["format"], EvolutionContext::schema());
+        assert_eq!(request["model"], "test-fixture");
+        let response = json!({"model":"test-fixture", "done":true, "done_reason":"stop","eval_count":13,
+            "message":{"content":json!({"trait":"uptake","delta":1}).to_string()}});
+        req.respond(tiny_http::Response::from_string(response.to_string()))
+            .unwrap();
+    });
+    let model = Ollama {
+        model: "test-fixture".to_string(),
+        port,
+        timeout: Duration::from_secs(4),
+    };
+    let tape = model.complete(&context.prompt(), EvolutionContext::schema())?;
+    fixture.join().unwrap();
+    let response_hash = tape.response_hash.clone();
+    store.advance()?;
+    store.evolve(Some(Proposal { context, tape }))?;
+    assert!(
+        store.event(2)?["delta"]["turn"]["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "assessed" && e["improves"] == true)
+    );
+    let mut assisted = Vec::new();
+    for tick in 3..=10 {
+        store.evolve(None)?;
+        let event = store.event(tick)?;
+        for effect in event["delta"]["turn"]["effects"].as_array().unwrap() {
+            if effect["model_assisted"] == true {
+                assisted.push(effect.clone());
+            }
+        }
+    }
+    assert_eq!(assisted.len(), 1);
+    assert_eq!(assisted[0]["genome"]["uptake"], 2);
+    assert_eq!(assisted[0]["response_hash"], response_hash);
+    assert_eq!(store.recover()?, store.current()?);
     Ok(())
 }
 

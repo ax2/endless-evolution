@@ -6,6 +6,7 @@ pub mod commons;
 #[path = "../../design/contracts/core_contract.rs"]
 pub mod contract;
 pub mod ecology;
+pub mod evolution;
 pub mod gateway;
 pub mod regions;
 pub mod store;

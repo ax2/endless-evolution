@@ -1,12 +1,27 @@
 # 无尽演化 · Endless Evolution
 
-一个用 Rust 维护世界状态的自动进化沙盒。长期设计从遗传和生态延伸到文明、跨载体生命与星际传播。目前有四个可玩章节，从 **双湾复苏** 到 **回响工坊**。前两章可在 **演化实验台**中开分支。命令行同时支持 I0 候选实验和 I1 多区域生态。
+一个由 Rust 内核持续运行的自动演化沙盒。主世界从一个抽象细胞开始，复制和变异产生谱系，活细胞的协作产生组织。组织积累知识并建造设施后，可以勘测新天体和发射航船。航船运送真实的谱系成员和材料，子代抵达后需要依靠当地环境继续复制。所有天体共享一条时间线，已经存在的种群会继续演化。
+
+当前版本是同一世界从细胞走向跨星系传播的原型。它使用有限天体、三个虚构遗传性状和抽象航程。大型游戏所需的器官发育、社会与文明、跨载体生命和递归星际组织继续沿 V4 设计开发。既有四个独立场景及其存档可以从「场景实验」入口打开。
 
 ## Windows 启动
 
 从 [GitHub Releases](https://github.com/ax2/endless-evolution/releases) 下载 `endless-evolution.exe`，放到自己可写的目录后双击。程序会启动本机服务并打开游戏页面。若浏览器没有自动打开，打开启动窗口显示的 `http://127.0.0.1:端口/`。游玩时保留启动窗口。
 
-双击启动会在程序旁边使用 `saves/`。从仓库的 `target/debug` 或 `target/release` 启动时，会使用仓库根目录的 `saves/`。原有命令 `endless-evolution.exe play [保存目录] [端口]` 仍可用，启动路径保持由命令和当前目录决定。
+演化随程序启动自动开始，关闭观察页面后仍然推进。关闭程序会停在最后一次提交，重新打开会续接。主世界保存在 `saves/evolution.db`。双击启动时，`saves/` 位于程序旁边。从仓库的 `target/debug` 或 `target/release` 启动时，使用仓库根目录的 `saves/`。也可运行 `endless-evolution.exe play [保存目录] [端口]` 指定路径。
+
+## 自动模型研究
+
+主世界自动查找正在本机运行的 [Ollama](https://docs.ollama.com/) 模型。设置 `EE_OLLAMA_MODEL` 固定模型名，设置 `EE_OLLAMA_PORT` 修改默认端口 11434。对 [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/master/tools/server)，设置 `EE_LLAMA_PORT` 指向本机推理服务，可用 `EE_LLAMA_MODEL` 固定模型名。例如，在本机推理服务已启动后，从同一 PowerShell 窗口运行：
+
+```powershell
+$env:EE_LLAMA_PORT = '8080'
+.\endless-evolution.exe play
+```
+
+模型后台读取已提交的环境和谱系状态，提出一处虚构遗传性状变化。Rust 校验响应，在同样资源条件下比较亲本和候选，再让通过的候选等待一次有预算的复制。候选有有效期，实际使用的子代会记录响应哈希。等模型回复或服务不可用时，世界照常运行并显示连接状态。设置 `EE_NO_MODEL=1` 可运行纯自然规则对照。模型服务和权重独立提供。
+
+要重放历史，可在程序关闭后执行 `endless-evolution.exe saves/evolution.db replay`。运行 `endless-evolution.exe saves/evolution.db event 42` 可以查询第 42 步的谱系事件、模型响应及提交哈希，前提是该步已经提交。
 
 ## 第四章 · 回响工坊
 
@@ -49,7 +64,7 @@
 .\endless-evolution.exe play
 ```
 
-打开程序显示的 [本机地址](http://127.0.0.1:7878/)。Linux 或 macOS 可运行 `cargo run --locked --release -- play`。运行时界面和 Rust 模拟都随程序提供，试玩无需网络模型或额外的前端服务。
+打开程序显示的地址，进入「场景实验」中的 [双湾复苏](http://127.0.0.1:7878/bay)。Linux 或 macOS 可运行 `cargo run --locked --release -- play`。运行时界面和 Rust 模拟都随程序提供。
 
 四回合后结算。西湾、东湾各需至少两个细胞，东湾需留下至少四个底物量子。查看局部库存，比较自然演化和拟议干预的下一回合结果，再确认推进。你有两点干预额度，可暂时关闭通道，或为一个区域隔热一回合。年鉴记录每步出生、迁移和干预，支持校验回放。
 

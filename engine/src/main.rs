@@ -6,11 +6,12 @@ use endless_evolution::{
 };
 use serde_json::{Value, json};
 use std::{env, path::Path, time::Duration};
+mod evolution_run;
 mod lab;
 mod launcher;
 mod play;
 
-const USAGE: &str = "endless-evolution <save.db> init [ecology|regions [SEED]] | query | step | replay | propose fixed | propose live MODEL | propose recorded TAPE | audit REQUEST | tape REQUEST | event REV | candidate ID | admit ID --authorize";
+const USAGE: &str = "endless-evolution <save.db> init [evolution|ecology|regions [SEED]] | query | step | replay | propose fixed | propose live MODEL | propose recorded TAPE | audit REQUEST | tape REQUEST | event REV | candidate ID | admit ID --authorize";
 fn view(state: State) -> Value {
     let hash = state.digest();
     match state {
@@ -23,6 +24,9 @@ fn view(state: State) -> Value {
         State::Body(w) => json!({"state":w,"hash":hash,"profile":"body.v1"}),
         State::Commons(w) => json!({"state":w,"hash":hash,"profile":"commons.v1"}),
         State::Workshop(w) => json!({"state":w,"hash":hash,"profile":"workshop.v1"}),
+        State::Evolution(w) => {
+            json!({"state":w,"hash":hash,"profile":"evolution.v1","scale":w.scale()})
+        }
     }
 }
 fn run(args: &[String]) -> Result<Value> {
@@ -34,6 +38,7 @@ fn run(args: &[String]) -> Result<Value> {
     if cmd == "init" {
         let db = match args.as_slice() {
             [] => Store::create(path)?,
+            ["evolution"] => Store::create_evolution(path)?,
             ["ecology"] => Store::create_ecology(path, 0)?,
             ["ecology", seed] => Store::create_ecology(path, seed.parse()?)?,
             ["regions"] => Store::create_regions(path, 0)?,

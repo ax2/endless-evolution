@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>无尽演化</title>
+<link rel="stylesheet" href="/evolution.css">
+<script defer src="/evolution.js"></script>
+</head>
+<body>
+<main>
+  <header class="page-head">
+    <div><p class="eyebrow">ENDLESS EVOLUTION</p><h1>无尽演化</h1></div>
+    <div class="status"><span id="clock">连接世界中</span><a href="/bay">场景实验</a></div>
+  </header>
+  <section class="overview" aria-label="世界概况">
+    <div><p class="eyebrow">当前尺度</p><h2 id="scale">载入中</h2><ol id="scales" aria-label="演化尺度"></ol></div>
+    <div class="model"><p class="eyebrow">模型研究</p><p id="model">连接中</p><p id="audit"></p></div>
+  </section>
+  <section aria-labelledby="map-title">
+    <div class="section-head"><h2 id="map-title">星系图</h2><p id="totals"></p></div>
+    <div id="map" class="map"></div>
+    <p id="flight" class="flight"></p>
+  </section>
+  <div class="details">
+    <section aria-labelledby="lineages-title">
+      <div class="section-head"><h2 id="lineages-title">现场谱系</h2><label class="sr-only" for="site">观测天体</label><select id="site"></select></div>
+      <div id="lineages"></div>
+    </section>
+    <section aria-labelledby="timeline-title">
+      <div class="section-head"><h2 id="timeline-title">演化记录</h2><select id="filter" aria-label="筛选演化记录"><option value="milestones">跨尺度与研究</option><option value="all">全部</option></select></div>
+      <ol id="timeline" class="timeline"></ol>
+    </section>
+  </div>
+</main>
+</body>
+</html>
