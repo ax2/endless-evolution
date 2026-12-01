@@ -2,7 +2,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use endless_evolution::{
     body::{self, Scenario},
     challenge::{Action, Challenge, TURNS},
-    store::Store,
+    store::{LabChapter, Store},
     world::State,
 };
 use serde::Deserialize;
@@ -31,12 +31,13 @@ pub fn serve(directory: &Path, port: u16) -> Result<()> {
     println!("无尽演化 · 打开 http://{address}/");
     println!("存档目录 {}", directory.display());
     for mut request in server.incoming_requests() {
-        let selected =
-            if request.url().starts_with("/api/body/") || request.url().starts_with("/api/lab") {
-                &mut body
-            } else {
-                &mut session
-            };
+        let selected = if request.url().starts_with("/api/body/")
+            || (request.url().starts_with("/api/lab") && !request.url().starts_with("/api/lab/bay"))
+        {
+            &mut body
+        } else {
+            &mut session
+        };
         let (status, mime, body) = selected.handle(&mut request, &address);
         let mut response = Response::from_string(body).with_status_code(status);
         for (name, value) in [
@@ -184,7 +185,11 @@ impl Session {
         }
         let path = r.url();
         if path == "/api/lab" || path.starts_with("/api/lab/") {
-            return match crate::lab::handle(&self.directory, self.id, r) {
+            let chapter = match self.chapter {
+                Chapter::Bay => LabChapter::Bay,
+                Chapter::Body => LabChapter::Body,
+            };
+            return match crate::lab::handle(&self.directory, chapter, self.id, r) {
                 Some(Ok(value)) => (200, JSON, value.to_string()),
                 Some(Err(error)) => (400, JSON, json!({"error":error.to_string()}).to_string()),
                 None => (404, JSON, json!({"error":"E_NOT_FOUND"}).to_string()),
@@ -198,7 +203,7 @@ impl Session {
             (&Method::Get, "/body", _) => {
                 return (200, "text/html; charset=utf-8", BODY_INDEX.into());
             }
-            (&Method::Get, "/lab", _) => {
+            (&Method::Get, "/lab" | "/lab/bay", _) => {
                 return (200, "text/html; charset=utf-8", LAB_INDEX.into());
             }
             (&Method::Get, "/lab.css", _) => {

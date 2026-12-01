@@ -30,17 +30,46 @@ pub struct Store {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BranchOrigin {
+    pub chapter: LabChapter,
     pub source_run: u64,
     pub turn: u8,
     pub hash: String,
 }
 
-#[derive(Serialize)]
-pub struct BodyPoint {
-    pub state: Scenario,
-    pub hash: String,
-    pub event: Option<body::Turn>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LabChapter {
+    Bay,
+    Body,
 }
+
+impl LabChapter {
+    pub fn limit(self) -> u64 {
+        match self {
+            Self::Bay => challenge::TURNS,
+            Self::Body => u64::from(body::TURNS),
+        }
+    }
+
+    fn for_state(state: &State) -> Result<Self> {
+        match state {
+            State::Challenge(_) => Ok(Self::Bay),
+            State::Body(_) => Ok(Self::Body),
+            _ => bail!("E_EXPERIMENT_CHAPTER"),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct ExperimentPoint<S, E> {
+    pub turn: u64,
+    pub state: S,
+    pub hash: String,
+    pub event: Option<E>,
+}
+
+pub type BodyPoint = ExperimentPoint<Scenario, body::Turn>;
+pub type BayPoint = ExperimentPoint<Challenge, challenge::Turn>;
 
 struct SavedEvent {
     revision: u64,
@@ -384,20 +413,51 @@ impl Store {
     }
 
     pub fn body_history(&mut self) -> Result<Vec<BodyPoint>> {
+        self.experiment_history(
+            |state| match state {
+                State::Body(value) => Some(value),
+                _ => None,
+            },
+            |delta| match delta {
+                Delta::Body { turn } => Some(turn),
+                _ => None,
+            },
+        )
+    }
+
+    pub fn bay_history(&mut self) -> Result<Vec<BayPoint>> {
+        self.experiment_history(
+            |state| match state {
+                State::Challenge(value) => Some(value),
+                _ => None,
+            },
+            |delta| match delta {
+                Delta::Challenge { turn } => Some(turn),
+                _ => None,
+            },
+        )
+    }
+
+    fn experiment_history<S: Clone, E: Clone>(
+        &mut self,
+        state_value: impl Fn(&State) -> Option<&S>,
+        event_value: impl Fn(&Delta) -> Option<&E>,
+    ) -> Result<Vec<ExperimentPoint<S, E>>> {
         let mut points = Vec::new();
         self.recover_with(|state, event| {
-            let State::Body(body) = state else {
-                bail!("E_BODY_REQUIRED")
-            };
-            let turn = match event {
-                Some((_, Delta::Body { turn })) => Some(turn.clone()),
-                None => None,
-                _ => bail!("invalid body history"),
-            };
-            points.push(BodyPoint {
-                state: body.clone(),
+            let value = state_value(state).context("E_EXPERIMENT_CHAPTER")?;
+            let event = event
+                .map(|(_, delta)| {
+                    event_value(delta)
+                        .cloned()
+                        .context("invalid experiment event")
+                })
+                .transpose()?;
+            points.push(ExperimentPoint {
+                turn: state.revision(),
+                state: value.clone(),
                 hash: state.digest(),
-                event: turn,
+                event,
             });
             Ok(())
         })?;
@@ -405,11 +465,13 @@ impl Store {
     }
 
     pub fn branch_origin(&self) -> Result<BranchOrigin> {
+        let chapter = LabChapter::for_state(&self.origin)?;
         Ok(self.db.query_row(
             "SELECT source_run, turn, hash FROM lab_origin WHERE singleton=1",
             [],
             |r| {
                 Ok(BranchOrigin {
+                    chapter,
                     source_run: r.get(0)?,
                     turn: r.get(1)?,
                     hash: r.get(2)?,
@@ -425,11 +487,28 @@ impl Store {
         turn: u8,
         expected: &str,
     ) -> Result<Self> {
-        ensure!(source_run > 0 && turn < body::TURNS, "E_INVALID_FORK_TURN");
+        self.fork_experiment(destination, LabChapter::Body, source_run, turn, expected)
+    }
+
+    pub fn fork_experiment(
+        &mut self,
+        destination: &Path,
+        chapter: LabChapter,
+        source_run: u64,
+        turn: u8,
+        expected: &str,
+    ) -> Result<Self> {
+        ensure!(
+            chapter == LabChapter::for_state(&self.origin)?,
+            "E_EXPERIMENT_CHAPTER"
+        );
+        ensure!(
+            source_run > 0 && u64::from(turn) < chapter.limit(),
+            "E_INVALID_FORK_TURN"
+        );
         let mut prefix = Vec::new();
         let mut checkpoint = None;
         self.recover_with(|state, event| {
-            ensure!(matches!(state, State::Body(_)), "E_BODY_REQUIRED");
             if state.revision() == u64::from(turn) {
                 ensure!(state.digest() == expected, "E_STALE_CHECKPOINT");
                 checkpoint = Some(serde_json::to_string(state)?);

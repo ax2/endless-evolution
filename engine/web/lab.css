@@ -1,4 +1,5 @@
 .lab-link { display: inline-grid; place-items: center; color: var(--ink); text-decoration: none; }
+.experiment-nav { margin-bottom: .75rem; }
 .checkpoint { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1.15rem; margin-bottom: .85rem; }
 .checkpoint h2 { font-size: 1rem; }
 .checkpoint p { color: var(--dim); font-size: .82rem; margin-top: .32rem; }

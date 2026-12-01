@@ -47,14 +47,14 @@ pub struct RegionalWorld {
     pub regions: BTreeMap<RegionId, Region>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tick {
     pub regions: Vec<LocalStep>,
     pub migration: Option<Migration>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalStep {
     pub region: RegionId,

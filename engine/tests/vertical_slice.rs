@@ -5,7 +5,7 @@ use endless_evolution::{
     ecology::Ecology,
     gateway::{self, Fixed, Ollama, Provider, Recording, Tape},
     regions::{Region, RegionId, RegionalWorld},
-    store::Store,
+    store::{LabChapter, Store},
     validation,
     world::{Snapshot, State, genome, hash},
 };
@@ -19,6 +19,66 @@ use std::{
 };
 
 struct Save(PathBuf);
+
+#[test]
+fn bay_experiments_replay_distinct_migration_and_conserve_material() -> Result<()> {
+    let source_save = Save::new();
+    let mut source = Store::create_challenge(&source_save.db())?;
+    let first = source.play_turn(&source.current()?.digest(), Action::Observe)?;
+    let main = source.play_turn(&first.digest(), Action::Observe)?;
+    for (actions, expected, first_move, east_cells, east_stock) in [
+        ([Action::Observe; 3], "lost", 2, 4, 2),
+        (
+            [Action::CloseLink, Action::Observe, Action::Observe],
+            "won",
+            3,
+            2,
+            12,
+        ),
+    ] {
+        let save = Save::new();
+        assert!(
+            source
+                .fork_experiment(&save.db(), LabChapter::Body, 1, 1, &first.digest())
+                .is_err()
+        );
+        assert!(!save.db().exists());
+        let mut fork =
+            source.fork_experiment(&save.db(), LabChapter::Bay, 1, 1, &first.digest())?;
+        assert_eq!(fork.branch_origin()?.chapter, LabChapter::Bay);
+        assert_eq!(fork.branch_origin()?.hash, first.digest());
+        assert_eq!(fork.event(1)?, source.event(1)?);
+        for action in actions {
+            let state = fork.play_turn(&fork.current()?.digest(), action)?;
+            let State::Challenge(challenge) = state else {
+                panic!("expected bay challenge")
+            };
+            assert_eq!(
+                challenge.world.regions.values().map(material).sum::<u128>(),
+                36
+            );
+        }
+        let history = fork.bay_history()?;
+        let first = history
+            .iter()
+            .find(|point| {
+                point
+                    .event
+                    .as_ref()
+                    .is_some_and(|event| event.tick.migration.is_some())
+            })
+            .unwrap();
+        assert_eq!(first.turn, first_move);
+        let east = &history.last().unwrap().state.world.regions[&RegionId::East];
+        assert_eq!((east.cells.len(), east.substrate), (east_cells, east_stock));
+        assert_eq!(history.last().unwrap().state.outcome(), expected);
+        let head = fork.current()?;
+        drop(fork);
+        assert_eq!(Store::open(&save.db(), false)?.recover()?, head);
+    }
+    assert_eq!(source.recover()?, main);
+    Ok(())
+}
 
 #[test]
 fn body_branches_inherit_the_exact_prefix_and_diverge_independently() -> Result<()> {

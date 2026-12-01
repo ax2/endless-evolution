@@ -2,13 +2,22 @@
 
 const get = id => document.getElementById(id);
 const lanes = ["a", "b"];
-const actions = { observe: "继续发育", shelter: "迁往背潮湾", repair: "修复外壳", release: "释放芽体" };
+const bay = location.pathname === "/lab/bay";
+const chapter = bay ? "bay" : "body";
+const title = bay ? "双湾复苏" : "潮线之躯";
+const preferredTurn = bay ? 1 : 2;
+const storageKey = bay ? "ee.lab.bay.selection" : "ee.lab.selection";
+const actions = bay
+  ? { observe: "保持观察", close_link: "暂时关闭通道", shield_west: "为西湾隔热", shield_east: "为东湾隔热" }
+  : { observe: "继续发育", shelter: "迁往背潮湾", repair: "修复外壳", release: "释放芽体" };
 const sites = { shelf: "潮线浅滩", cove: "背潮湾" };
+const bays = { west: "西湾", east: "东湾" };
 const errors = {
   E_STALE_CHECKPOINT: "主线起点已更新，请重新选择历史回合。",
   E_STALE_TURN: "分支已有新进度。已重新读取，请确认下一步。",
   E_UNKNOWN_BRANCH: "该分支存档已不存在。",
-  E_INVALID_BRANCH_ORIGIN: "分支的历史起点校验失败。"
+  E_INVALID_BRANCH_ORIGIN: "分支的历史起点校验失败。",
+  E_EXPERIMENT_CHAPTER: "该分支属于另一个章节。"
 };
 
 let index, busy = false, comparisonTurn = null;
@@ -35,7 +44,7 @@ async function api(route, data) {
   const opts = data === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data)
   };
-  const response = await fetch("/api/lab" + route, opts);
+  const response = await fetch("/api/lab" + (bay ? "/bay" : "") + route, opts);
   const answer = await response.json();
   if (!response.ok) throw new Error(answer.error);
   return answer;
@@ -47,18 +56,19 @@ function alertError(error) {
 }
 
 function showCheckpoint() {
-  const point = index?.points.find(item => item.state.turn === Number(get("checkpoint").value));
+  const point = index?.points.find(item => item.turn === Number(get("checkpoint").value));
   get("source-note").textContent = index?.source_run
-    ? "《潮线之躯》主线存档 " + index.source_run + "。开分支会保留主线和原有历史。"
-    : "先进入《潮线之躯》开始一局，建议推进到第 2 回合。";
-  get("source-point").textContent = point ? "第 " + point.state.turn + " 回合结束 · 外壳 " +
-    point.state.bodies[0].shell + "/2 · 起点 " + point.hash.slice(0, 12) : "";
-  get("fork").disabled = busy || !point || point.state.turn >= 6;
+    ? "《" + title + "》主线存档 " + index.source_run + "。开分支会保留主线和原有历史。"
+    : "先进入《" + title + "》开始一局，建议推进到第 " + preferredTurn + " 回合。";
+  get("source-point").textContent = point ? "第 " + point.turn + " 回合结束 · " +
+    (bay ? "东湾底物 " + point.state.world.regions.east.substrate : "外壳 " + point.state.bodies[0].shell + "/2") +
+    " · 起点 " + point.hash.slice(0, 12) : "";
+  get("fork").disabled = busy || !point || point.turn >= index.limit;
   get("checkpoint").disabled = busy || !index?.points.length;
 }
 
 function matching(a, b) {
-  return a && b && a.source_run === b.source_run && a.turn === b.turn && a.hash === b.hash;
+  return a && b && a.chapter === b.chapter && a.source_run === b.source_run && a.turn === b.turn && a.hash === b.hash;
 }
 
 function branchLabel(meta) {
@@ -66,18 +76,18 @@ function branchLabel(meta) {
 }
 
 function pointAt(report, turn) {
-  return report?.points.find(p => p.state.turn === turn);
+  return report?.points.find(p => p.turn === turn);
 }
 
 async function refreshIndex(turn) {
   index = await api("");
-  const viable = index.points.filter(p => p.state.turn < 6);
-  configure(get("checkpoint"), viable.map(p => [p.state.turn, "第 " + p.state.turn + " 回合"]),
-    turn ?? Math.min(2, viable.at(-1)?.state.turn ?? 0));
+  const viable = index.points.filter(p => p.turn < index.limit);
+  configure(get("checkpoint"), viable.map(p => [p.turn, "第 " + p.turn + " 回合"]),
+    turn ?? Math.min(preferredTurn, viable.at(-1)?.turn ?? 0));
 }
 
 function saveSelection() {
-  try { localStorage.setItem("ee.lab.selection", JSON.stringify(lanes.map(lane => reports[lane]?.id || 0))); }
+  try { localStorage.setItem(storageKey, JSON.stringify(lanes.map(lane => reports[lane]?.id || 0))); }
   catch { /* The chapter remains usable without local storage. */ }
 }
 
@@ -88,7 +98,7 @@ function renderBranches() {
     configure(get("select-" + lane), choices, report?.id || "");
     get("select-" + lane).disabled = busy;
     const head = report?.points.at(-1);
-    get("status-" + lane).textContent = head ? "第 " + head.state.turn + " 回合 · " +
+    get("status-" + lane).textContent = head ? "第 " + head.turn + " 回合 · " +
       { running: "推进中", won: "已达目标", lost: "未达目标" }[report.outcome] : "待选择";
     get("origin-" + lane).textContent = report ? "起点 " + report.origin.hash.slice(0, 12) : "从同一历史回合开两条分支，可对照实验。";
     const actionSelect = get("action-" + lane);
@@ -102,7 +112,7 @@ function renderBranches() {
 }
 
 function metricValue(value, turn, lane, kind, origin) {
-  if (value === null) return element("span", "尚未达成");
+  if (value === null) return element("span", bay ? "尚未迁移" : "尚未达成");
   if (turn === null || turn < origin) return element("span", value);
   const button = element("button", value);
   button.type = "button";
@@ -111,7 +121,8 @@ function metricValue(value, turn, lane, kind, origin) {
   button.setAttribute("aria-label", "查看分支 " + lane.toUpperCase() + " 第 " + turn + " 回合" + kind + "证据");
   button.addEventListener("click", () => {
     get("inspect-lane").value = lane;
-    get("scale").value = kind === "耗功" ? "site" : (kind === "子代发育" ? "body" : "tissue");
+    get("scale").value = bay ? (kind === "种群" ? "body" : "site")
+      : (kind === "耗功" ? "site" : (kind === "子代发育" ? "body" : "tissue"));
     renderInspector(turn);
     get("evidence-section").scrollIntoView({ block: "start" });
     get("inspect-turn").focus({ preventScroll: true });
@@ -133,13 +144,15 @@ function renderComparison() {
     return;
   }
   const start = a.origin.turn;
-  const end = Math.min(a.points.at(-1).state.turn, b.points.at(-1).state.turn);
+  const end = Math.min(a.points.at(-1).turn, b.points.at(-1).turn);
   if (comparisonTurn !== null && (comparisonTurn < start || comparisonTurn > end)) comparisonTurn = null;
   const turn = comparisonTurn ?? end;
   configure(menu, Array.from({ length: end - start + 1 }, (_, i) => [start + i, "第 " + (start + i) + " 回合"]), turn);
   menu.disabled = busy;
   const states = [pointAt(a, turn), pointAt(b, turn)];
-  note.textContent = "同一第 " + start + " 回合起点 · 耗功、损伤和修复只统计分支开始后的变化。";
+  note.textContent = "同一第 " + start + " 回合起点 · " + (bay ?
+    "种群和底物为所选回合的库存，迁移指标从分支开始统计。" :
+    "耗功、损伤和修复只统计分支开始后的变化。");
   const table = element("table");
   table.className = "lab-table";
   const header = element("tr");
@@ -147,7 +160,13 @@ function renderComparison() {
   const head = element("thead");
   head.append(header);
   const rows = element("tbody");
-  const measurements = [
+  const measurements = bay ? [
+    ["西湾种群", "种群", (m,p) => [m.west_cells + " 个细胞", p.turn]],
+    ["东湾种群", "种群", (m,p) => [m.east_cells + " 个细胞", p.turn]],
+    ["东湾剩余底物", "底物", (m,p) => [m.east_substrate + " 量子", p.turn]],
+    ["首次跨区迁移", "首次迁移", m => [m.first_migration === null ? null : "第 " + m.first_migration + " 回合", m.first_migration]],
+    ["累计跨区物料", "物料转移", m => [m.transferred + " 量子", m.transfer_turn]]
+  ] : [
     ["累计耗功", "耗功", m => [m.work + " 功", m.work_turn]],
     ["外壳损伤", "损伤", m => [m.damage + " 次", m.damage_turn]],
     ["修复支出", "修复", m => [m.repairs + " 功 / " + m.repairs + " 储备", m.repair_turn]],
@@ -160,7 +179,7 @@ function renderComparison() {
     row.append(name);
     states.forEach((p, i) => {
       const cell = element("td");
-      const [value, at] = display(p.metrics);
+      const [value, at] = display(p.metrics,p);
       cell.append(metricValue(value, at, lanes[i], kind, start));
       row.append(cell);
     });
@@ -198,12 +217,12 @@ function renderInspector(preferred) {
   if (!view) {
     configure(menu, [], "");
     menu.disabled = true;
-    snapshot.append(element("p", "选择实验分支后，可以查看历史组织状态和事件。"));
+    snapshot.append(element("p", "选择实验分支后，可以查看历史状态和事件。"));
     return;
   }
-  const last = view.points.at(-1).state.turn;
+  const last = view.points.at(-1).turn;
   const turn = Number(preferred ?? (menu.value || last));
-  configure(menu, view.points.map(p => [p.state.turn, "第 " + p.state.turn + " 回合"]), pointAt(view, turn) ? turn : last);
+  configure(menu, view.points.map(p => [p.turn, "第 " + p.turn + " 回合"]), pointAt(view, turn) ? turn : last);
   menu.disabled = false;
   const point = pointAt(view, Number(menu.value));
   const cards = element("div");
@@ -215,7 +234,22 @@ function renderInspector(preferred) {
     return node;
   };
   const scope = get("scale").value;
-  if (scope === "site") {
+  if (bay) {
+    for (const [name, region] of Object.entries(point.state.world.regions)) {
+      const cells = Object.entries(region.cells);
+      let lines;
+      if (scope === "site") {
+        lines = ["底物 " + region.substrate + " · 可用功 " + region.usable_work, "热量 " + region.heat];
+      } else if (scope === "body") {
+        const genotypes = new Set(cells.map(([,cell]) => cell.uptake_rate));
+        lines = ["种群 " + cells.length + " · 吸收率类型 " + genotypes.size];
+      } else {
+        lines = cells.map(([id,cell]) => "细胞 " + id + " · 吸收率 " + cell.uptake_rate + " · 储备 " + cell.reserve);
+        if (!lines.length) lines = ["此区尚无细胞。"];
+      }
+      cards.append(card(bays[name],lines));
+    }
+  } else if (scope === "site") {
     point.state.patches.forEach((p, i) => cards.append(card(i ? "背潮湾" : "潮线浅滩", [
       "底物 " + p.food + " · 可用功 " + p.work,
       "热量 " + p.heat + " · 碎屑 " + p.debris
@@ -231,13 +265,27 @@ function renderInspector(preferred) {
       ])));
   }
   snapshot.append(cards);
-  const isStart = !point.event || point.state.turn === view.origin?.turn;
-  events.append(element("h3", isStart ? "起点快照" : "第 " + point.state.turn + " 回合 · " + actions[point.event.choice]));
+  const isStart = !point.event || point.turn === view.origin?.turn;
+  events.append(element("h3", isStart ? "起点快照" : "第 " + point.turn + " 回合 · " + actions[point.event.choice]));
   if (isStart) {
     events.append(element("p", lane === "main" ? "这是主线创世快照。" : "历史已校验，分支尚未在这一步执行自己的行动。"));
   } else {
     const list = element("ul");
-    list.append(...point.event.effects.map(effect => element("li", effectText(effect))));
+    if (bay) {
+      const {regions,migration} = point.event.tick;
+      for (const local of regions) {
+        const uptake = Object.values(local.assimilations).reduce((a,b) => a + b,0);
+        list.append(element("li", bays[local.region] + " · 同化 " + uptake + " 次 · 出生 " +
+          local.births.length + " · 热量限制 " + local.uptake_penalty));
+        for (const birth of local.births) {
+          list.append(element("li","细胞 " + birth.parent_id + " → " + birth.child_id +
+            " · 子代吸收率 " + birth.child_rate + (birth.parent_genome === birth.child_genome ? "" : " · 发生变异")));
+        }
+      }
+      if (migration) list.append(element("li", "细胞 " + migration.cell_id + " 从" + bays[migration.from] +
+        "迁入" + bays[migration.to] + "，携带 " + migration.material + " 个物料量子。"));
+      else if (point.event.choice === "close_link") list.append(element("li", "本回合通道由玩家关闭。"));
+    } else list.append(...point.event.effects.map(effect => element("li", effectText(effect))));
     events.append(list);
   }
 }
@@ -262,7 +310,7 @@ async function work(operation) {
 get("checkpoint").addEventListener("change", showCheckpoint);
 get("fork").addEventListener("click", () => work(async () => {
   const turn = Number(get("checkpoint").value);
-  const point = index.points.find(item => item.state.turn === turn);
+  const point = index.points.find(item => item.turn === turn);
   let result;
   try { result = await api("/fork", { source_run: index.source_run, turn, expected: point.hash }); }
   catch (error) {
@@ -308,7 +356,7 @@ get("inspect-turn").addEventListener("change", () => renderInspector());
 get("scale").addEventListener("change", () => renderInspector());
 get("inspect-lane").addEventListener("change", () => {
   get("verification").textContent = "";
-  renderInspector(reports[get("inspect-lane").value]?.points.at(-1).state.turn);
+  renderInspector(reports[get("inspect-lane").value]?.points.at(-1).turn);
 });
 get("verify").addEventListener("click", () => work(async () => {
   const lane = get("inspect-lane").value;
@@ -316,14 +364,19 @@ get("verify").addEventListener("click", () => work(async () => {
   const verified = await api("/branch/" + previous.id);
   reports[lane] = verified;
   const head = verified.points.at(-1);
-  get("verification").textContent = "回放一致，已核对 " + head.state.turn + " 个提交及起点哈希。";
+  get("verification").textContent = "回放一致，已核对 " + head.turn + " 个提交及起点哈希。";
 }));
+
+get("chapter-" + chapter).setAttribute("aria-current","page");
+get("continue-main").href = bay ? "/" : "/body";
+get("active-lab").href = bay ? "/lab/bay" : "/lab";
+if (bay) configure(get("scale"), [["site","栖地"],["body","种群"],["tissue","细胞"]],"site");
 
 work(async () => {
   await refreshIndex();
   const latest = index.branches.at(-1);
   let remembered = [];
-  try { remembered = JSON.parse(localStorage.getItem("ee.lab.selection") || "[]"); } catch { /* use latest */ }
+  try { remembered = JSON.parse(localStorage.getItem(storageKey) || "[]"); } catch { /* use latest */ }
   if (!Array.isArray(remembered)) remembered = [];
   const first = index.branches.find(meta => meta.id === remembered[0]) || latest;
   const second = index.branches.find(meta => meta.id === remembered[1]) ||

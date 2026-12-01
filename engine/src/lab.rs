@@ -1,7 +1,9 @@
 use anyhow::{Context, Result, ensure};
 use endless_evolution::{
     body::{Action, Effect},
-    store::{BodyPoint, BranchOrigin, Store},
+    challenge,
+    regions::RegionId,
+    store::{BodyPoint, BranchOrigin, ExperimentPoint, LabChapter, Store},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -24,15 +26,15 @@ struct Fork {
 struct Choice {
     id: u64,
     expected: String,
-    action: Action,
+    action: Value,
 }
 
 #[derive(Serialize)]
-struct Branch {
+struct Branch<P, A> {
     id: u64,
     origin: BranchOrigin,
-    points: Vec<MeasuredPoint>,
-    available: Vec<Action>,
+    points: Vec<P>,
+    available: Vec<A>,
     outcome: &'static str,
 }
 
@@ -48,20 +50,40 @@ struct Metrics {
 }
 
 #[derive(Serialize)]
-struct MeasuredPoint {
+struct MeasuredPoint<S, E, M> {
     #[serde(flatten)]
-    point: BodyPoint,
-    metrics: Metrics,
+    point: ExperimentPoint<S, E>,
+    metrics: M,
 }
 
-pub fn handle(directory: &Path, source_run: u64, request: &mut Request) -> Option<Result<Value>> {
-    match (request.method(), request.url()) {
-        (&Method::Get, "/api/lab") => Some(index(directory, source_run)),
-        (&Method::Post, "/api/lab/fork") => Some(fork(directory, source_run, request)),
-        (&Method::Post, "/api/lab/turn") => Some(advance(directory, request)),
+#[derive(Clone, Default, Serialize)]
+struct BayMetrics {
+    west_cells: usize,
+    east_cells: usize,
+    east_substrate: u16,
+    first_migration: Option<u64>,
+    transfer_turn: Option<u64>,
+    transferred: u16,
+}
+
+pub fn handle(
+    directory: &Path,
+    chapter: LabChapter,
+    source_run: u64,
+    request: &mut Request,
+) -> Option<Result<Value>> {
+    let prefix = match chapter {
+        LabChapter::Bay => "/api/lab/bay",
+        LabChapter::Body => "/api/lab",
+    };
+    let route = request.url().strip_prefix(prefix)?;
+    match (request.method(), route) {
+        (&Method::Get, "") => Some(index(directory, chapter, source_run)),
+        (&Method::Post, "/fork") => Some(fork(directory, chapter, source_run, request)),
+        (&Method::Post, "/turn") => Some(advance(directory, chapter, request)),
         (&Method::Get, path) => {
-            let id = path.strip_prefix("/api/lab/branch/")?.parse::<u64>().ok()?;
-            Some((|| Ok(serde_json::to_value(report(directory, id)?)?))())
+            let id = path.strip_prefix("/branch/")?.parse::<u64>().ok()?;
+            Some(report(directory, chapter, id))
         }
         _ => None,
     }
@@ -102,37 +124,60 @@ fn open_branch(directory: &Path, id: u64, writable: bool) -> Result<Store> {
     Store::open(&path, writable)
 }
 
-fn index(directory: &Path, source_run: u64) -> Result<Value> {
+fn source_path(directory: &Path, chapter: LabChapter, source_run: u64) -> PathBuf {
+    let prefix = match chapter {
+        LabChapter::Bay => "bay",
+        LabChapter::Body => "body",
+    };
+    directory.join(format!("{prefix}-{source_run}.db"))
+}
+
+fn index(directory: &Path, chapter: LabChapter, source_run: u64) -> Result<Value> {
     let points = if source_run == 0 {
-        Vec::new()
+        json!([])
     } else {
-        Store::open(&directory.join(format!("body-{source_run}.db")), false)?.body_history()?
+        let mut store = Store::open(&source_path(directory, chapter, source_run), false)?;
+        match chapter {
+            LabChapter::Body => serde_json::to_value(store.body_history()?)?,
+            LabChapter::Bay => serde_json::to_value(store.bay_history()?)?,
+        }
     };
     let branches = branch_ids(directory)?
         .into_iter()
-        .map(|id| -> Result<Value> {
+        .map(|id| -> Result<Option<Value>> {
             let origin = open_branch(directory, id, false)?.branch_origin()?;
-            Ok(json!({"id":id,"origin":origin}))
+            Ok((origin.chapter == chapter).then(|| json!({"id":id,"origin":origin})))
         })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(json!({"source_run":source_run,"points":points,"branches":branches}))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"chapter":chapter,"limit":chapter.limit(),"source_run":source_run,"points":points,"branches":branches}),
+    )
 }
 
-fn fork(directory: &Path, source_run: u64, request: &mut Request) -> Result<Value> {
+fn fork(
+    directory: &Path,
+    chapter: LabChapter,
+    source_run: u64,
+    request: &mut Request,
+) -> Result<Value> {
     let fork: Fork = read(request)?;
     ensure!(
         source_run != 0 && fork.source_run == source_run,
         "E_STALE_CHECKPOINT"
     );
-    let mut source = Store::open(&directory.join(format!("body-{source_run}.db")), false)?;
+    let mut source = Store::open(&source_path(directory, chapter, source_run), false)?;
     let id = branch_ids(directory)?
         .last()
         .copied()
         .unwrap_or(0)
         .checked_add(1)
         .context("branch number exhausted")?;
-    source.fork_body(
+    source.fork_experiment(
         &branch_path(directory, id),
+        chapter,
         source_run,
         fork.turn,
         &fork.expected,
@@ -140,29 +185,53 @@ fn fork(directory: &Path, source_run: u64, request: &mut Request) -> Result<Valu
     Ok(json!({"id":id}))
 }
 
-fn advance(directory: &Path, request: &mut Request) -> Result<Value> {
+fn advance(directory: &Path, chapter: LabChapter, request: &mut Request) -> Result<Value> {
     let choice: Choice = read(request)?;
     let mut store = open_branch(directory, choice.id, true)?;
+    let origin = checked_chapter(&store, chapter)?;
+    match chapter {
+        LabChapter::Body => {
+            verify_origin(&origin, &store.body_history()?)?;
+            store.play_body_turn(&choice.expected, serde_json::from_value(choice.action)?)?;
+        }
+        LabChapter::Bay => {
+            verify_origin(&origin, &store.bay_history()?)?;
+            store.play_turn(&choice.expected, serde_json::from_value(choice.action)?)?;
+        }
+    }
+    report(directory, chapter, choice.id)
+}
+
+fn verify_origin<S, E>(origin: &BranchOrigin, points: &[ExperimentPoint<S, E>]) -> Result<()> {
+    ensure!(
+        origin.source_run > 0
+            && u64::from(origin.turn) < origin.chapter.limit()
+            && points
+                .get(usize::from(origin.turn))
+                .is_some_and(|point| point.hash == origin.hash),
+        "E_INVALID_BRANCH_ORIGIN"
+    );
+    Ok(())
+}
+
+fn checked_chapter(store: &Store, chapter: LabChapter) -> Result<BranchOrigin> {
     let origin = store.branch_origin()?;
-    let points = store.body_history()?;
-    ensure!(valid_origin(&origin, &points), "E_INVALID_BRANCH_ORIGIN");
-    store.play_body_turn(&choice.expected, choice.action)?;
-    Ok(serde_json::to_value(report(directory, choice.id)?)?)
+    ensure!(origin.chapter == chapter, "E_EXPERIMENT_CHAPTER");
+    Ok(origin)
 }
 
-fn valid_origin(origin: &BranchOrigin, points: &[BodyPoint]) -> bool {
-    origin.source_run > 0
-        && origin.turn < endless_evolution::body::TURNS
-        && points
-            .get(usize::from(origin.turn))
-            .is_some_and(|point| point.hash == origin.hash)
-}
-
-fn report(directory: &Path, id: u64) -> Result<Branch> {
+fn report(directory: &Path, chapter: LabChapter, id: u64) -> Result<Value> {
     let mut store = open_branch(directory, id, false)?;
-    let origin = store.branch_origin()?;
+    let origin = checked_chapter(&store, chapter)?;
+    match chapter {
+        LabChapter::Body => body_report(id, origin, &mut store),
+        LabChapter::Bay => bay_report(id, origin, &mut store),
+    }
+}
+
+fn body_report(id: u64, origin: BranchOrigin, store: &mut Store) -> Result<Value> {
     let snapshots = store.body_history()?;
-    ensure!(valid_origin(&origin, &snapshots), "E_INVALID_BRANCH_ORIGIN");
+    verify_origin(&origin, &snapshots)?;
     let head = &snapshots.last().unwrap().state;
     let available = [
         Action::Observe,
@@ -217,13 +286,59 @@ fn report(directory: &Path, id: u64) -> Result<Branch> {
             metrics: metrics.clone(),
         });
     }
-    Ok(Branch {
+    Ok(serde_json::to_value(Branch {
         id,
         origin,
         points,
         available,
         outcome,
-    })
+    })?)
+}
+
+fn bay_report(id: u64, origin: BranchOrigin, store: &mut Store) -> Result<Value> {
+    let snapshots = store.bay_history()?;
+    verify_origin(&origin, &snapshots)?;
+    let head = &snapshots.last().unwrap().state;
+    let available = [
+        challenge::Action::Observe,
+        challenge::Action::CloseLink,
+        challenge::Action::ShieldWest,
+        challenge::Action::ShieldEast,
+    ]
+    .into_iter()
+    .filter(|action| head.preview(*action).is_ok())
+    .collect();
+    let outcome = head.outcome();
+    let start = u64::from(origin.turn);
+    let mut metrics = BayMetrics::default();
+    let mut points = Vec::new();
+    for point in snapshots.into_iter().skip(usize::from(origin.turn)) {
+        let regions = &point.state.world.regions;
+        metrics.west_cells = regions[&RegionId::West].cells.len();
+        metrics.east_cells = regions[&RegionId::East].cells.len();
+        metrics.east_substrate = u16::try_from(regions[&RegionId::East].substrate)?;
+        if point.turn > start
+            && let Some(migration) = point
+                .event
+                .as_ref()
+                .and_then(|event| event.tick.migration.as_ref())
+        {
+            metrics.first_migration.get_or_insert(point.turn);
+            metrics.transfer_turn = Some(point.turn);
+            metrics.transferred += u16::try_from(migration.material)?;
+        }
+        points.push(MeasuredPoint {
+            point,
+            metrics: metrics.clone(),
+        });
+    }
+    Ok(serde_json::to_value(Branch {
+        id,
+        origin,
+        points,
+        available,
+        outcome,
+    })?)
 }
 
 fn read<T: DeserializeOwned>(request: &mut Request) -> Result<T> {

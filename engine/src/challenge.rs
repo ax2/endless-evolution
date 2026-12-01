@@ -41,7 +41,7 @@ pub struct Challenge {
     pub credits: u8,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Turn {
     pub choice: Action,
