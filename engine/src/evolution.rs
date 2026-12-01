@@ -149,9 +149,20 @@ impl Context {
         )
     }
 
-    pub fn schema() -> Value {
-        json!({"type":"object","additionalProperties":false,"required":["trait","delta"],
-            "properties":{"trait":{"enum":["uptake","adhesion","signal"]},"delta":{"enum":[-1,1]}}})
+    pub fn schema(&self) -> Value {
+        let traits = [Trait::Uptake, Trait::Adhesion, Trait::Signal];
+        let variants: Vec<_> = traits
+            .into_iter()
+            .map(|trait_name| {
+                let deltas: Vec<_> = [-1, 1]
+                    .into_iter()
+                    .filter(|&delta| self.parent.changed(Edit { trait_name, delta }).is_some())
+                    .collect();
+                json!({"type":"object","additionalProperties":false,"required":["trait","delta"],
+                    "properties":{"trait":{"const":trait_name},"delta":{"enum":deltas}}})
+            })
+            .collect();
+        json!({"anyOf":variants})
     }
 }
 

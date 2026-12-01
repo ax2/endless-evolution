@@ -159,14 +159,14 @@ fn propose(model: &str, port: u16, llama: bool, context: Context) -> Result<(Pro
     let timeout = Duration::from_secs(60);
     let prompt = context.prompt();
     let tape = if llama {
-        gateway::llama_chat(port, model, &prompt, Context::schema(), timeout)?
+        gateway::llama_chat(port, model, &prompt, context.schema(), timeout)?
     } else {
         Ollama {
             model: model.into(),
             port,
             timeout,
         }
-        .complete(&prompt, Context::schema())?
+        .complete(&prompt, context.schema())?
     };
     let proposal = Proposal { context, tape };
     let (model, _) = proposal.read()?;

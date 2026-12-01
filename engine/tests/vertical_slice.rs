@@ -4,7 +4,7 @@ use endless_evolution::{
     challenge::Action,
     commons::{Action as CommonsAction, Cargo, Knowledge},
     ecology::Ecology,
-    evolution::{Context as EvolutionContext, Proposal},
+    evolution::Proposal,
     gateway::{self, Fixed, Ollama, Provider, Recording, Tape},
     regions::{Region, RegionId, RegionalWorld},
     store::{LabChapter, Store},
@@ -200,6 +200,14 @@ fn evolution_checks_actual_http_reply_and_records_one_heritable_edit() -> Result
         unreachable!()
     };
     let context = world.research().unwrap();
+    let allowed = context.schema();
+    assert!(
+        allowed["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|choice| choice["properties"]["delta"]["enum"] == json!([1]))
+    );
     let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
     let port = server.server_addr().to_ip().unwrap().port();
     let fixture = std::thread::spawn(move || {
@@ -208,7 +216,7 @@ fn evolution_checks_actual_http_reply_and_records_one_heritable_edit() -> Result
         let mut raw = String::new();
         req.as_reader().read_to_string(&mut raw).unwrap();
         let request: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(request["format"], EvolutionContext::schema());
+        assert_eq!(request["format"], allowed);
         assert_eq!(request["model"], "test-fixture");
         let response = json!({"model":"test-fixture", "done":true, "done_reason":"stop","eval_count":13,
             "message":{"content":json!({"trait":"uptake","delta":1}).to_string()}});
@@ -220,7 +228,7 @@ fn evolution_checks_actual_http_reply_and_records_one_heritable_edit() -> Result
         port,
         timeout: Duration::from_secs(4),
     };
-    let tape = model.complete(&context.prompt(), EvolutionContext::schema())?;
+    let tape = model.complete(&context.prompt(), context.schema())?;
     fixture.join().unwrap();
     let response_hash = tape.response_hash.clone();
     store.advance()?;
