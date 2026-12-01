@@ -87,6 +87,21 @@ impl Store {
         Self::initialize(path, State::Evolution(evolution::World::genesis()))
     }
 
+    pub fn create_biosphere(path: &Path) -> Result<Self> {
+        Self::initialize_with(
+            path,
+            State::Evolution(evolution::World::inhabited()),
+            |tx| {
+                tx.execute_batch(
+                    "CREATE TABLE milestones(site INTEGER NOT NULL, kind TEXT NOT NULL,
+                revision INTEGER NOT NULL REFERENCES event(revision), PRIMARY KEY(site,kind));
+                CREATE TABLE milestone_frame(revision INTEGER PRIMARY KEY REFERENCES event(revision), state TEXT NOT NULL);",
+                )?;
+                Ok(())
+            },
+        )
+    }
+
     pub fn create(path: &Path) -> Result<Self> {
         Self::initialize(path, State::Pool(Snapshot::genesis()))
     }
@@ -161,7 +176,11 @@ impl Store {
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let state = read_head(&db)?;
         let origin = match (version, &state) {
-            (2, State::Evolution(_)) => State::Evolution(evolution::World::genesis()),
+            (2, State::Evolution(w)) => State::Evolution(if w.traffic.is_some() {
+                evolution::World::inhabited()
+            } else {
+                evolution::World::genesis()
+            }),
             (1, State::Pool(_)) => State::Pool(Snapshot::genesis()),
             (2, State::Ecology(w)) => State::Ecology(Ecology::genesis(u64::try_from(w.seed)?)),
             (2, State::Regions(w)) => {
@@ -402,6 +421,11 @@ impl Store {
                             model_assisted: false,
                             ..
                         } | evolution::Effect::Death { .. }
+                            | evolution::Effect::SeasonChanged { .. }
+                            | evolution::Effect::BodyRepaired { .. }
+                            | evolution::Effect::BodyWeathered { .. }
+                            | evolution::Effect::PartMade { .. }
+                            | evolution::Effect::PolicyChanged { .. }
                     )
                 {
                     continue;
@@ -410,6 +434,60 @@ impl Store {
             }
         }
         Ok(timeline)
+    }
+
+    pub fn evolution_milestones(&self, through: u64) -> Result<Vec<Value>> {
+        if self.origin.rules() != evolution::SURFACE_RULES {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.db.prepare(
+            "SELECT revision, site, kind, event.delta FROM milestones JOIN event USING(revision)
+                WHERE revision <= ?1 ORDER BY revision DESC, site,kind",
+        )?;
+        let rows = statement.query_map([through], |row| {
+            Ok((
+                row.get::<_, u64>(0)?,
+                row.get::<_, u8>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (tick, site, kind, raw) = row?;
+            let Delta::Evolution { turn } = serde_json::from_str(&raw)? else {
+                bail!("invalid milestone event")
+            };
+            let effect = turn
+                .effects
+                .iter()
+                .find(|effect| milestone_key(effect) == Some((site, kind.as_str())))
+                .context("milestone missing from canonical event")?;
+            Ok(json!({"tick":tick,"effect":effect}))
+        })
+        .collect()
+    }
+
+    pub fn evolution_frame(&self, revision: u64) -> Result<Option<State>> {
+        ensure!(
+            self.origin.rules() == evolution::SURFACE_RULES,
+            "E_BIOSPHERE_REQUIRED"
+        );
+        if revision == 0 {
+            return Ok(Some(self.origin.clone()));
+        }
+        let found: Option<(String,String)> = self.db.query_row(
+            "SELECT milestone_frame.state, event.after_hash FROM milestone_frame JOIN event USING(revision) WHERE revision=?1",
+            [revision], |row| Ok((row.get(0)?,row.get(1)?)),
+        ).optional()?;
+        let Some((raw, expected)) = found else {
+            return Ok(None);
+        };
+        let state = decode_state(&raw, &hash(self.origin.rules()))?;
+        ensure!(
+            state.revision() == revision && state.digest() == expected,
+            "milestone snapshot differs from event"
+        );
+        Ok(Some(state))
     }
 
     pub fn play_turn(&mut self, expected: &str, action: Action) -> Result<State> {
@@ -730,8 +808,9 @@ fn read_head(db: &Connection) -> Result<State> {
 }
 
 fn decode_state(text: &str, rules: &str) -> Result<State> {
-    if rules == hash(evolution::RULES) {
+    if rules == hash(evolution::RULES) || rules == hash(evolution::SURFACE_RULES) {
         let w: evolution::World = serde_json::from_str(text)?;
+        ensure!(rules == hash(w.rules()), "rules mismatch");
         w.validate()?;
         Ok(State::Evolution(w))
     } else if rules == hash(RULES) {
@@ -762,6 +841,7 @@ fn decode_state(text: &str, rules: &str) -> Result<State> {
 }
 fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Result<State> {
     let after = before.apply(delta)?;
+    let snapshot = serde_json::to_string(&after)?;
     tx.execute(
         "INSERT INTO event VALUES(?1,?2,?3,?4,?5)",
         params![
@@ -772,9 +852,58 @@ fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Resu
             BUILD
         ],
     )?;
-    tx.execute(
-        "UPDATE head SET state=?1 WHERE singleton=1",
-        [serde_json::to_string(&after)?],
-    )?;
+    tx.execute("UPDATE head SET state=?1 WHERE singleton=1", [&snapshot])?;
+    if after.rules() == evolution::SURFACE_RULES {
+        let Delta::Evolution { turn } = delta else {
+            bail!("unexpected biosphere event")
+        };
+        let mut new_milestone = false;
+        for effect in &turn.effects {
+            let Some((site, kind)) = milestone_key(effect) else {
+                continue;
+            };
+            new_milestone |= tx.execute(
+                "INSERT OR IGNORE INTO milestones VALUES(?1,?2,?3)",
+                params![site, kind, after.revision()],
+            )? != 0;
+        }
+        if new_milestone {
+            tx.execute(
+                "INSERT INTO milestone_frame VALUES(?1,?2)",
+                params![after.revision(), snapshot],
+            )?;
+        }
+    }
     Ok(after)
+}
+
+fn milestone_key(effect: &evolution::Effect) -> Option<(u8, &'static str)> {
+    use crate::planetary::Freight;
+    use evolution::Effect::*;
+    Some(match effect {
+        Organized { planet, .. } => (*planet, "organization"),
+        BodyFormed { planet, .. } => (*planet, "body"),
+        BodyBudded { planet, .. } => (*planet, "offspring"),
+        SettlementFounded { planet, .. } => (*planet, "settlement"),
+        WorkshopBuilt { planet, .. } => (*planet, "workshop"),
+        Facility { planet, .. } => (*planet, "facility"),
+        RelayBuilt { planet, .. } => (*planet, "relay"),
+        BlueprintTrial { planet, pass: 2 } => (*planet, "blueprint_verified"),
+        Survey { to, .. } => (*to, "survey"),
+        Arrival { to, .. } => (*to, "arrival"),
+        TransferArrived { transfer } => (
+            transfer.to,
+            match transfer.freight {
+                Freight::Blueprint => "blueprint",
+                Freight::Parts => "parts",
+                Freight::OrderBlueprint | Freight::OrderParts => return None,
+            },
+        ),
+        Birth {
+            planet,
+            model_assisted: true,
+            ..
+        } => (*planet, "model_birth"),
+        _ => return None,
+    })
 }

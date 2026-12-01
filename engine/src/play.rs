@@ -257,6 +257,18 @@ impl Session {
             }
         }
         let path = r.url();
+        if let Some(revision) = path.strip_prefix("/api/evolution/frame/")
+            && r.method() == &Method::Get
+        {
+            let Ok(revision) = revision.parse::<u64>() else {
+                return (400, JSON, json!({"error":"E_REVISION"}).to_string());
+            };
+            return match evolution.frame(revision) {
+                Ok(Some(frame)) => (200, JSON, frame.to_string()),
+                Ok(None) => (404, JSON, json!({"error":"E_NOT_FOUND"}).to_string()),
+                Err(error) => (500, JSON, json!({"error":error.to_string()}).to_string()),
+            };
+        }
         if path == "/api/lab" || path.starts_with("/api/lab/") {
             let chapter = match self.chapter {
                 Chapter::Bay => LabChapter::Bay,

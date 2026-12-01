@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-const TICK: Duration = Duration::from_secs(1);
+const TICK: Duration = Duration::from_millis(400);
 const RESEARCH: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Serialize)]
@@ -40,30 +40,34 @@ pub struct RunningWorld {
 impl RunningWorld {
     pub fn open(directory: &Path) -> Result<Self> {
         fs::create_dir_all(directory)?;
-        let path = directory.join("evolution.db");
+        let path = directory.join("biosphere.db");
         let lock = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(directory.join("evolution.lock"))?;
+            .open(directory.join("biosphere.lock"))?;
         lock.try_lock()
             .context("同一存档的演化世界已在运行或无法加锁")?;
         let mut store = if path.try_exists()? {
             Store::open(&path, true)?
         } else {
-            Store::create_evolution(&path)?
+            Store::create_biosphere(&path)?
         };
         current(&store)?;
         let (send, receive) = mpsc::sync_channel(1);
         let active = Arc::new(Mutex::new(None));
         let error = active.clone();
+        let cadence = env::var("EE_TICK_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .map_or(TICK, |ms| Duration::from_millis(ms.clamp(20, 10_000)));
         thread::Builder::new()
             .name("world-clock".into())
             .spawn(move || {
                 let _lock = lock;
                 loop {
-                    thread::sleep(TICK);
+                    thread::sleep(cadence);
                     if let Err(e) = store.evolve(receive.try_recv().ok()) {
                         eprintln!("演化时钟已暂停：{e:#}");
                         *error.lock().unwrap() = Some(e.to_string());
@@ -95,8 +99,19 @@ impl RunningWorld {
         let paused = self.active.lock().unwrap().is_some();
         Ok(
             json!({"scale":w.scale(),"state":w,"hash":w.digest(),"model":model,"paused":paused,
-            "timeline":store.evolution_timeline(w.tick)?}),
+            "timeline":store.evolution_timeline(w.tick)?,"milestones":store.evolution_milestones(w.tick)?}),
         )
+    }
+
+    pub fn frame(&self, revision: u64) -> Result<Option<Value>> {
+        let store = Store::open(&self.path, false)?;
+        let Some(State::Evolution(w)) = store.evolution_frame(revision)? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            json!({"scale":w.scale(),"state":w,"hash":w.digest(),"historical":true,
+            "timeline":store.evolution_timeline(w.tick)?,"milestones":store.evolution_milestones(w.tick)?}),
+        ))
     }
 }
 

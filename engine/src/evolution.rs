@@ -2,6 +2,7 @@
 use crate::{
     ecology,
     gateway::{self, Tape},
+    planetary::{self, Policy, Season, Surface, Transfer},
     world::hash,
 };
 use anyhow::{Result, ensure};
@@ -9,8 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const RULES: &str = "evolution.v1;sites=20;body=2;facility=3;hull=4;capacity=12;maxage=13..19;survey=seeded-ledger;model=local-or-validated";
+pub const SURFACE_RULES: &str = "evolution.v2;sites=20;climate=18;organs=core,shell;multiple-generations;workshop,launcher,relay;two-trials;message-orders,delayed-freight";
 const SITE_LIMIT: usize = 20;
 const BACKGROUND: u16 = 80 * (SITE_LIMIT as u16 - 3);
+const SURFACE_MATERIAL: u16 = 60;
 const DOMAIN: &[u8] = b"ee/evolution.v1/copy";
 const CAPACITY: usize = 12;
 
@@ -84,6 +87,14 @@ pub struct Planet {
     pub galaxy: u8,
     pub route_from: Option<u8>,
     pub distance: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<Surface>,
+}
+
+impl Planet {
+    fn inhabited(&self) -> bool {
+        !self.cells.is_empty() || self.surface.as_ref().is_some_and(|s| !s.bodies.is_empty())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +128,8 @@ pub struct World {
     pub background: u16,
     pub in_transit: Vec<Transit>,
     pending: Option<Pending>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<Vec<Transfer>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,14 +152,29 @@ pub struct Context {
     pub stock: u16,
     pub population: usize,
     pub archive: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<ResearchSurface>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResearchSurface {
+    pub season: Season,
+    pub organisms: usize,
+    pub offspring: u64,
+    pub industry: bool,
 }
 
 impl Context {
     pub fn prompt(&self) -> String {
-        format!(
+        let mut prompt = format!(
             "Propose one heritable change for a fictional game simulation. State: {}. +Uptake 1..3 governs how quickly cells acquire material for reproduction. +Adhesion 0..2 allows two or more adhesive cells to organize. +Signal 0..2 allows two signaling adhesive members to accumulate a durable knowledge archive and build. +Optimize sustained reproduction first, then cooperation. Do not repeat a trait that is already at its maximum. +Reply with JSON containing exactly trait (uptake, adhesion, or signal) and delta (-1 or 1).",
             serde_json::to_string(self).unwrap()
-        )
+        );
+        if self.surface.is_some() {
+            prompt.push_str(" Adhesion also enables core/shell body formation and armor. Core uptake supplies shell repair and budding. +                Evaluate the local season and favor heritable changes that help sustained reproduction and development.");
+        }
+        prompt
     }
 
     pub fn schema(&self) -> Value {
@@ -191,6 +219,64 @@ impl Proposal {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Effect {
+    SeasonChanged {
+        planet: u8,
+        season: Season,
+    },
+    BodyFormed {
+        planet: u8,
+        id: u64,
+        cells: [u64; 2],
+    },
+    BodyBudded {
+        planet: u8,
+        id: u64,
+        parent: u64,
+        cell_parents: [u64; 2],
+        cells: [u64; 2],
+    },
+    BodyRepaired {
+        planet: u8,
+        id: u64,
+        armor: u8,
+    },
+    BodyWeathered {
+        planet: u8,
+        id: u64,
+        armor: u8,
+    },
+    BodyDied {
+        planet: u8,
+        id: u64,
+    },
+    SettlementFounded {
+        planet: u8,
+        body: u64,
+    },
+    PolicyChanged {
+        planet: u8,
+        policy: Policy,
+    },
+    PartMade {
+        planet: u8,
+        work: u16,
+    },
+    WorkshopBuilt {
+        planet: u8,
+    },
+    RelayBuilt {
+        planet: u8,
+    },
+    BlueprintTrial {
+        planet: u8,
+        pass: u8,
+    },
+    TransferSent {
+        transfer: Transfer,
+    },
+    TransferArrived {
+        transfer: Transfer,
+    },
     Survey {
         from: u8,
         to: u8,
@@ -292,6 +378,26 @@ impl World {
             background: BACKGROUND,
             in_transit: Vec::new(),
             pending: None,
+            traffic: None,
+        }
+    }
+
+    pub fn inhabited() -> Self {
+        let mut w = Self::genesis();
+        w.traffic = Some(Vec::new());
+        w.background += SURFACE_MATERIAL * (SITE_LIMIT as u16 - 3);
+        for p in &mut w.planets {
+            p.surface = Some(Surface::default());
+            p.stock += SURFACE_MATERIAL;
+        }
+        w
+    }
+
+    pub fn rules(&self) -> &'static str {
+        if self.traffic.is_some() {
+            SURFACE_RULES
+        } else {
+            RULES
         }
     }
 
@@ -322,6 +428,12 @@ impl World {
                     stock: p.stock,
                     population: p.cells.len(),
                     archive: p.organization.as_ref().map_or(0, |o| o.archive),
+                    surface: p.surface.as_ref().map(|s| ResearchSurface {
+                        season: s.season,
+                        organisms: s.bodies.len(),
+                        offspring: s.buds,
+                        industry: s.settlement.is_some(),
+                    }),
                 }
             })
     }
@@ -331,23 +443,15 @@ impl World {
     }
 
     pub fn digest(&self) -> String {
-        hash(serde_json::to_vec(&(hash(RULES), self)).unwrap())
+        hash(serde_json::to_vec(&(hash(self.rules()), self)).unwrap())
     }
 
     pub fn scale(&self) -> &'static str {
-        if self
-            .planets
-            .iter()
-            .any(|p| p.galaxy > 0 && !p.cells.is_empty())
-        {
+        if self.planets.iter().any(|p| p.galaxy > 0 && p.inhabited()) {
             "intergalactic"
-        } else if self
-            .planets
-            .iter()
-            .any(|p| p.star > 0 && !p.cells.is_empty())
-        {
+        } else if self.planets.iter().any(|p| p.star > 0 && p.inhabited()) {
             "interstellar"
-        } else if !self.planets[1].cells.is_empty() || !self.in_transit.is_empty() {
+        } else if self.planets[1].inhabited() || !self.in_transit.is_empty() {
             "space"
         } else if self
             .planets
@@ -355,6 +459,18 @@ impl World {
             .any(|p| p.organization.as_ref().is_some_and(|o| o.facility))
         {
             "industry"
+        } else if self
+            .planets
+            .iter()
+            .any(|p| p.surface.as_ref().is_some_and(|s| s.settlement.is_some()))
+        {
+            "settlement"
+        } else if self
+            .planets
+            .iter()
+            .any(|p| p.surface.as_ref().is_some_and(|s| !s.bodies.is_empty()))
+        {
+            "organism"
         } else if self.planets.iter().any(|p| {
             p.organization
                 .as_ref()
@@ -367,6 +483,7 @@ impl World {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
+        ensure!(self.tick < u64::MAX / 1024, "simulation time limit");
         ensure!(
             (3..=SITE_LIMIT).contains(&self.planets.len()),
             "invalid world size"
@@ -374,6 +491,7 @@ impl World {
         let mut material = u64::from(self.background);
         let mut energy = 0u64;
         let mut ids = std::collections::BTreeSet::new();
+        let mut bodies = std::collections::BTreeSet::new();
         let mut check_cell = |c: &Cell| -> Result<()> {
             ensure!(
                 c.id > 0
@@ -405,6 +523,21 @@ impl World {
                 check_cell(c)?;
                 material += 2 + u64::from(c.reserve);
             }
+            ensure!(
+                p.surface.is_some() == self.traffic.is_some(),
+                "surface rules are inconsistent"
+            );
+            if let Some(surface) = &p.surface {
+                surface.check(
+                    self.tick,
+                    index as u8,
+                    self.next_id,
+                    self.planets.len(),
+                    &mut check_cell,
+                    &mut bodies,
+                )?;
+                material += surface.material();
+            }
             if let Some(o) = &p.organization {
                 material += 3 * u64::from(o.facility);
                 ensure!(
@@ -434,7 +567,7 @@ impl World {
             ensure!(
                 self.planets
                     .get(usize::from(ship.to))
-                    .is_some_and(|p| p.route_from == Some(ship.from) && p.cells.is_empty())
+                    .is_some_and(|p| p.route_from == Some(ship.from) && !p.inhabited())
                     && destinations.insert(ship.to)
                     && ship.arrives > self.tick
                     && ship.hull == 4,
@@ -443,8 +576,15 @@ impl World {
             check_cell(&ship.cell)?;
             material += u64::from(ship.hull) + 2 + u64::from(ship.cell.reserve);
         }
+        ensure!(bodies.is_disjoint(&ids), "entity id collision");
+        let extra = if let Some(traffic) = &self.traffic {
+            material += planetary::transit_material(traffic, &self.planets, self.tick)?;
+            u64::from(SURFACE_MATERIAL) * SITE_LIMIT as u64
+        } else {
+            0
+        };
         ensure!(
-            material == 202 + u64::from(BACKGROUND),
+            material == 202 + u64::from(BACKGROUND) + extra,
             "material ledger imbalance"
         );
         ensure!(
@@ -522,8 +662,24 @@ impl World {
                 next.in_transit.push(ship);
             }
         }
+        if let Some(traffic) = &mut next.traffic {
+            planetary::arrive(traffic, &mut next.planets, t, &mut effects);
+        }
         for (i, p) in next.planets.iter_mut().enumerate() {
-            let received = u16::from(p.solar).min(40 - p.charge);
+            let solar = if let Some(surface) = &mut p.surface {
+                let season = Season::at(t, i as u8);
+                if surface.season != season && (!p.cells.is_empty() || !surface.bodies.is_empty()) {
+                    effects.push(Effect::SeasonChanged {
+                        planet: i as u8,
+                        season,
+                    });
+                }
+                surface.season = season;
+                season.solar(p.solar)
+            } else {
+                p.solar
+            };
+            let received = u16::from(solar).min(40 - p.charge);
             p.charge += received;
             next.input += u64::from(received);
             ecology_step(
@@ -537,6 +693,14 @@ impl World {
                 &mut effects,
             );
             organize(p, i as u8, &mut next.heat, &mut effects);
+            planetary::step(
+                p,
+                i as u8,
+                t,
+                &mut next.next_id,
+                &mut next.heat,
+                &mut effects,
+            );
         }
         next.survey(&mut effects);
         for to in 1..next.planets.len() {
@@ -544,9 +708,7 @@ impl World {
             let from = destination.route_from.unwrap();
             let distance = u64::from(destination.distance);
             let work = 4 + u16::from(destination.distance / 4);
-            if !destination.cells.is_empty()
-                || next.in_transit.iter().any(|ship| ship.to == to as u8)
-            {
+            if destination.inhabited() || next.in_transit.iter().any(|ship| ship.to == to as u8) {
                 continue;
             }
             let origin = &mut next.planets[usize::from(from)];
@@ -591,6 +753,9 @@ impl World {
                 });
             }
         }
+        if let Some(traffic) = &mut next.traffic {
+            planetary::dispatch(traffic, &mut next.planets, t, &mut next.heat, &mut effects);
+        }
         next.validate()?;
         Ok((next, Turn { proposal, effects }))
     }
@@ -626,7 +791,17 @@ impl World {
         let star = origin.star + 1;
         let galaxy = u8::from(star >= 4);
         let distance = 10 + draw % 6 + if galaxy > origin.galaxy { 16 } else { 0 };
-        let stock = 64 + u16::from(draw % 17);
+        let surface = self.traffic.as_ref().map(|_| Surface {
+            season: Season::at(self.tick, to),
+            ..Surface::default()
+        });
+        let stock = 64
+            + u16::from(draw % 17)
+            + if surface.is_some() {
+                SURFACE_MATERIAL
+            } else {
+                0
+            };
         origin.charge -= 4;
         self.heat += 4;
         self.background -= stock;
@@ -637,6 +812,7 @@ impl World {
             distance,
             star,
             galaxy,
+            surface,
             ..Planet::default()
         });
         effects.push(Effect::Survey {
@@ -667,9 +843,21 @@ impl World {
 }
 
 fn assay(genome: Genome, site: u8, environment: &Planet) -> u16 {
+    let solar = environment
+        .surface
+        .as_ref()
+        .map_or(environment.solar, |s| s.season.solar(environment.solar));
     let mut p = Planet {
-        stock: environment.stock.min(24),
-        charge: u16::from(environment.solar),
+        stock: environment.stock.min(if environment.surface.is_some() {
+            48
+        } else {
+            24
+        }),
+        charge: u16::from(solar),
+        surface: environment.surface.as_ref().map(|s| Surface {
+            season: s.season,
+            ..Surface::default()
+        }),
         ..Planet::default()
     };
     p.cells.push(Cell {
@@ -683,8 +871,9 @@ fn assay(genome: Genome, site: u8, environment: &Planet) -> u16 {
     let mut heat = 0;
     let mut pending = None;
     let mut effects = Vec::new();
-    for t in 1..=6 {
-        p.charge = (p.charge + u16::from(environment.solar)).min(40);
+    let duration = if p.surface.is_some() { 12 } else { 6 };
+    for t in 1..=duration {
+        p.charge = (p.charge + u16::from(solar)).min(40);
         // Both isolates use the same rule and fixed genome to measure the proposed change.
         ecology_step(
             &mut p,
@@ -697,12 +886,17 @@ fn assay(genome: Genome, site: u8, environment: &Planet) -> u16 {
             &mut effects,
         );
         organize(&mut p, site, &mut heat, &mut effects);
+        planetary::step(&mut p, site, t, &mut next, &mut heat, &mut effects);
     }
     let cooperative = p
         .organization
         .as_ref()
         .map_or(0, |o| o.members.len() as u16 + 2 * o.archive);
-    p.cells.len() as u16 * 3 + cooperative
+    let development = p
+        .surface
+        .as_ref()
+        .map_or(0, |s| 9 * s.bodies.len() as u16 + 4 * s.buds as u16);
+    p.cells.len() as u16 * 3 + cooperative + development
 }
 
 fn ecology_step(
@@ -728,14 +922,23 @@ fn ecology_step(
         });
         false
     });
-    let demands = p
+    let feeders: Vec<_> = p
         .cells
+        .iter_mut()
+        .chain(
+            p.surface
+                .iter_mut()
+                .flat_map(|s| s.bodies.iter_mut())
+                .map(|body| &mut body.core),
+        )
+        .collect();
+    let demands = feeders
         .iter()
         .filter(|c| c.reserve < 8)
         .map(|c| (c.id, c.genome.uptake.min(8 - c.reserve)))
         .collect();
     let uptake = ecology::allocate(demands, u128::from(p.stock.min(p.charge)), t);
-    for cell in &mut p.cells {
+    for cell in feeders {
         let amount = uptake.get(&cell.id).copied().unwrap_or(0);
         cell.reserve += amount;
         p.stock -= u16::from(amount);
@@ -821,17 +1024,30 @@ fn organize(p: &mut Planet, site: u8, heat: &mut u64, effects: &mut Vec<Effect>)
     }
     if let Some(org) = &mut p.organization {
         org.members = members;
-        let signals = p
-            .cells
-            .iter()
-            .filter(|c| c.genome.adhesion > 0 && c.genome.signal > 0)
-            .count();
+        let body_signals = p.surface.as_ref().map_or(0, |s| {
+            s.bodies
+                .iter()
+                .flat_map(|b| [&b.core, &b.shell])
+                .filter(|cell| cell.genome.signal > 0)
+                .count()
+        });
+        let signals = body_signals
+            + p.cells
+                .iter()
+                .filter(|c| c.genome.adhesion > 0 && c.genome.signal > 0)
+                .count();
         if signals >= 2 && p.charge > 0 && org.archive < 24 {
             p.charge -= 1;
             *heat += 1;
             org.archive += 1;
         }
-        if !org.facility && org.archive >= 6 && signals >= 2 && p.stock >= 3 && p.charge >= 3 {
+        if p.surface.is_none()
+            && !org.facility
+            && org.archive >= 6
+            && signals >= 2
+            && p.stock >= 3
+            && p.charge >= 3
+        {
             p.stock -= 3;
             p.charge -= 3;
             *heat += 3;

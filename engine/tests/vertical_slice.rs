@@ -52,6 +52,7 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
         Command::new(executable)
             .env("EE_NO_BROWSER", "1")
             .env("EE_NO_MODEL", "1")
+            .env("EE_TICK_MS", "1000")
             .current_dir(&scratch.0)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -92,7 +93,7 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
     let before = clock()?;
     std::thread::sleep(Duration::from_millis(2100));
     assert!(clock()? > before);
-    assert!(portable.join("saves/evolution.db").is_file());
+    assert!(portable.join("saves/biosphere.db").is_file());
     let bay = agent
         .get(format!("{url}bay"))
         .call()?
@@ -118,6 +119,10 @@ fn single_world_reaches_a_second_star_without_actions_and_replays_its_lineage() 
     use std::collections::BTreeMap;
     let save = Save::new();
     let mut store = Store::create_evolution(&save.db())?;
+    assert_eq!(
+        store.current()?.digest(),
+        "10bc500b13e6a25f09c10fcc1842fa3c67c64a6807d71b0a07575658fed8b6fc"
+    );
     let mut ancestors = BTreeMap::from([(1u64, None)]);
     let mut launch = [None; 2];
     let mut arrival = [None; 2];
@@ -191,6 +196,182 @@ fn single_world_reaches_a_second_star_without_actions_and_replays_its_lineage() 
     assert_eq!(far_cell, 1);
     eprintln!(
         "interstellar arrival at {landed}; first local birth at {born}; intergalactic birth at {far_tick}"
+    );
+    Ok(())
+}
+
+#[test]
+fn surface_model_trial_binds_environment_and_ancestry() -> Result<()> {
+    let save = Save::new();
+    let mut store = Store::create_biosphere(&save.db())?;
+    let State::Evolution(world) = store.current()? else {
+        unreachable!()
+    };
+    let context = world.research().unwrap();
+    assert!(context.surface.is_some());
+    let response = json!({"model":"surface-fixture","done":true,"done_reason":"stop","eval_count":15,
+        "message":{"content":json!({"trait":"adhesion","delta":1}).to_string()}});
+    let tape = Tape::new("ollama", &context.prompt(), response.to_string());
+    let response_hash = tape.response_hash.clone();
+    store.evolve(Some(Proposal { context, tape }))?;
+    store.evolve(None)?;
+    store.evolve(None)?;
+    let assessment = store.event(1)?;
+    let birth = store.event(3)?;
+    assert!(
+        assessment["delta"]["turn"]["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "assessed" && e["improves"] == true)
+    );
+    assert!(
+        birth["delta"]["turn"]["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "birth" && e["response_hash"] == response_hash)
+    );
+    assert_eq!(store.current()?, store.recover()?);
+    Ok(())
+}
+
+#[test]
+fn biosphere_bodies_industrialize_and_support_interstellar_exchange() -> Result<()> {
+    let save = Save::new();
+    let mut store = Store::create_biosphere(&save.db())?;
+    let mut first = std::collections::BTreeMap::new();
+    let mut transfers = std::collections::BTreeMap::new();
+    let mut received = std::collections::BTreeSet::new();
+    let mut weathered = false;
+    let mut repaired = false;
+    let mut cross_galaxy = false;
+    let mut received_blueprints = std::collections::BTreeMap::new();
+    let mut received_orders = std::collections::BTreeSet::new();
+    let mut calibrated = std::collections::BTreeSet::new();
+    let mut improved_industry = false;
+    for tick in 1..=2400 {
+        let State::Evolution(world) = store.evolve(None)? else {
+            unreachable!()
+        };
+        let event = store.event(tick)?;
+        for effect in event["delta"]["turn"]["effects"].as_array().unwrap() {
+            let kind = effect["kind"].as_str().unwrap();
+            let site = effect["planet"].as_u64().unwrap_or(u64::MAX);
+            first.entry((site, kind.to_string())).or_insert(tick);
+            weathered |= kind == "body_weathered";
+            repaired |= kind == "body_repaired";
+            if kind == "transfer_sent" || kind == "transfer_arrived" {
+                let transfer = &effect["transfer"];
+                let key = serde_json::to_string(transfer)?;
+                let from = transfer["from"].as_u64().unwrap() as usize;
+                let to = transfer["to"].as_u64().unwrap() as usize;
+                let freight = transfer["freight"].as_str().unwrap();
+                if kind == "transfer_sent" {
+                    let distance = if from < to {
+                        world.planets[to].distance
+                    } else {
+                        world.planets[from].distance
+                    };
+                    let expected = if freight == "parts" {
+                        distance
+                    } else {
+                        distance.div_ceil(2)
+                    };
+                    if !freight.starts_with("order_") {
+                        assert!(received_orders.remove(&(to, from, format!("order_{freight}"))));
+                    }
+                    assert_eq!(
+                        transfer["arrives"].as_u64().unwrap(),
+                        tick + u64::from(expected)
+                    );
+                    assert_eq!(transfer["units"], if freight == "parts" { 2 } else { 0 });
+                    assert!(transfers.insert(key, tick).is_none());
+                } else {
+                    assert!(transfers.remove(&key).unwrap() < tick);
+                    assert_eq!(transfer["arrives"].as_u64().unwrap(), tick);
+                    if freight.starts_with("order_") {
+                        assert!(received_orders.insert((from, to, freight.to_string())));
+                    } else {
+                        received.insert(freight.to_string());
+                    }
+                    if freight == "blueprint" {
+                        received_blueprints.insert(to as u64, tick);
+                    }
+                }
+            }
+            if kind == "blueprint_trial" {
+                assert!(received_blueprints[&site] <= tick);
+                if effect["pass"] == 2 {
+                    calibrated.insert(site);
+                }
+            }
+            if kind == "settlement_founded" {
+                let founder = effect["body"].as_u64().unwrap();
+                let surface = world.planets[site as usize].surface.as_ref().unwrap();
+                let body = surface.bodies.iter().find(|b| b.id == founder).unwrap();
+                assert!(body.parent.is_some() && body.age >= 3 && body.armor > 0);
+            }
+            if kind == "part_made" && effect["work"] == 2 {
+                assert!(calibrated.contains(&site));
+                improved_industry = true;
+            }
+            if kind == "arrival" {
+                let to = effect["to"].as_u64().unwrap() as usize;
+                cross_galaxy |= world.planets[to].galaxy > 0;
+                let from = effect["from"].as_u64().unwrap();
+                assert!(first.contains_key(&(from, "facility".into())));
+            }
+        }
+        if tick == 100 {
+            drop(store);
+            store = Store::open(&save.db(), true)?;
+        }
+        if cross_galaxy && received.len() == 2 && repaired && weathered && improved_industry {
+            break;
+        }
+    }
+    let required = |name: &str| {
+        *first
+            .get(&(0, name.to_string()))
+            .unwrap_or_else(|| panic!("home never reached {name}, got {first:?}"))
+    };
+    let formed = required("body_formed");
+    let bud = required("body_budded");
+    let founded = required("settlement_founded");
+    let workshop = required("workshop_built");
+    let launch = required("facility");
+    let relay = required("relay_built");
+    assert!(
+        formed < bud && bud <= founded && founded < workshop && workshop < launch && launch < relay
+    );
+    assert!(repaired && weathered);
+    assert!(cross_galaxy, "seed never passed the next galaxy: {first:?}");
+    assert_eq!(received.len(), 2, "observed delivered freight types");
+    assert!(
+        improved_industry,
+        "no imported blueprint improved local production"
+    );
+    let head = store.current()?;
+    assert_eq!(store.recover()?, head);
+    let marks = store.evolution_milestones(head.revision())?;
+    let frame = store
+        .evolution_frame(formed)?
+        .expect("first organism checkpoint");
+    assert_eq!(
+        frame.digest(),
+        store.event(formed)?["after"].as_str().unwrap()
+    );
+    assert!(store.evolution_frame(0)?.is_some());
+    assert!(store.evolution_frame(head.revision() + 1)?.is_none());
+    assert!(
+        marks
+            .iter()
+            .any(|row| row["tick"] == formed && row["effect"]["kind"] == "body_formed")
+    );
+    eprintln!(
+        "body {formed}; bud {bud}; settlement {founded}; workshop {workshop}; port {launch}; relay {relay}; tick {}",
+        head.revision()
     );
     Ok(())
 }

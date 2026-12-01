@@ -24,6 +24,7 @@ fn main() {
         "src/world.rs",
         "src/ecology.rs",
         "src/evolution.rs",
+        "src/planetary.rs",
         "src/evolution_run.rs",
         "src/regions.rs",
         "src/challenge.rs",

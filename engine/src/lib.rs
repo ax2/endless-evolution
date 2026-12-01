@@ -8,6 +8,7 @@ pub mod contract;
 pub mod ecology;
 pub mod evolution;
 pub mod gateway;
+pub mod planetary;
 pub mod regions;
 pub mod store;
 pub mod validation;

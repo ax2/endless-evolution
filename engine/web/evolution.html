@@ -11,7 +11,7 @@
 <main>
   <header class="page-head">
     <div><p class="eyebrow">ENDLESS EVOLUTION</p><h1>无尽演化</h1></div>
-    <div class="status"><span id="clock">连接世界中</span><a href="/bay">场景实验</a></div>
+    <div class="status"><span id="clock">连接世界中</span><button type="button" id="return-live" hidden>返回实时</button><a href="/bay">场景实验</a></div>
   </header>
   <section class="overview" aria-label="世界概况">
     <div><p class="eyebrow">当前尺度</p><h2 id="scale">载入中</h2><ol id="scales" aria-label="演化尺度"></ol></div>
@@ -22,13 +22,25 @@
     <div id="map" class="map"></div>
     <p id="flight" class="flight"></p>
   </section>
+  <section class="surface" aria-labelledby="surface-title">
+    <div class="section-head">
+      <h2 id="surface-title">地表观测</h2>
+      <label class="sr-only" for="site">观测天体</label><select id="site"></select>
+    </div>
+    <div class="surface-grid">
+      <article><h3>局部环境</h3><div id="environment"></div></article>
+      <article><h3>个体与器官</h3><div id="organisms"></div></article>
+      <article><h3>聚落生产</h3><div id="settlement"></div></article>
+    </div>
+  </section>
   <div class="details">
     <section aria-labelledby="lineages-title">
-      <div class="section-head"><h2 id="lineages-title">现场谱系</h2><label class="sr-only" for="site">观测天体</label><select id="site"></select></div>
+      <div class="section-head"><h2 id="lineages-title">现场谱系</h2></div>
       <div id="lineages"></div>
     </section>
     <section aria-labelledby="timeline-title">
-      <div class="section-head"><h2 id="timeline-title">演化记录</h2><select id="filter" aria-label="筛选演化记录"><option value="milestones">跨尺度与研究</option><option value="all">全部</option></select></div>
+      <div class="section-head"><h2 id="timeline-title">演化记录</h2><select id="filter" aria-label="筛选演化记录"><option value="milestones">大事记</option><option value="site">当前天体</option><option value="traffic">星际交割</option><option value="all">近期全部</option></select></div>
+      <p class="history-tools"><button type="button" id="genesis">查看创始时刻</button><span id="history-status" role="status"></span></p>
       <ol id="timeline" class="timeline"></ol>
     </section>
   </div>

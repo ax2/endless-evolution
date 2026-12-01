@@ -182,7 +182,7 @@ impl State {
 
     pub fn rules(&self) -> &'static str {
         match self {
-            Self::Evolution(_) => crate::evolution::RULES,
+            Self::Evolution(w) => w.rules(),
             Self::Pool(_) => RULES,
             Self::Ecology(_) => crate::ecology::RULES,
             Self::Regions(_) => crate::regions::RULES,
