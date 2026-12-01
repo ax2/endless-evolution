@@ -1,5 +1,6 @@
 use crate::ecology::{self, Ecology};
 use crate::gateway::{self, Provider, Registered, Tape};
+use crate::regions::{self, RegionalWorld};
 use crate::world::{BUILD, Delta, RULES, Snapshot, State, genome, hash};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -33,6 +34,10 @@ impl Store {
         Self::initialize(path, State::Ecology(Ecology::genesis(seed)))
     }
 
+    pub fn create_regions(path: &Path, seed: u64) -> Result<Self> {
+        Self::initialize(path, State::Regions(RegionalWorld::genesis(seed)))
+    }
+
     fn initialize(path: &Path, origin: State) -> Result<Self> {
         let mut db = Connection::open(path)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -50,7 +55,7 @@ impl Store {
             "INSERT INTO head VALUES(1,?1,?2)",
             params![initial, hash(origin.rules())],
         )?;
-        if matches!(origin, State::Ecology(_)) {
+        if !matches!(origin, State::Pool(_)) {
             tx.execute_batch("CREATE TABLE origin(singleton INTEGER PRIMARY KEY CHECK(singleton=1), state TEXT NOT NULL);
                 PRAGMA user_version=2;")?;
             tx.execute("INSERT INTO origin VALUES(1,?1)", [initial])?;
@@ -68,24 +73,24 @@ impl Store {
         let db = Connection::open_with_flags(path, flags)?;
         db.busy_timeout(Duration::from_secs(5))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        let origin = match version {
-            1 => State::Pool(Snapshot::genesis()),
-            2 => {
-                let original: String =
-                    db.query_row("SELECT state FROM origin WHERE singleton=1", [], |r| {
-                        r.get(0)
-                    })?;
-                let world: Ecology = serde_json::from_str(&original)?;
-                let seed = u64::try_from(world.seed)?;
-                ensure!(world == Ecology::genesis(seed), "invalid ecology origin");
-                State::Ecology(world)
+        let state = read_head(&db)?;
+        let origin = match (version, &state) {
+            (1, State::Pool(_)) => State::Pool(Snapshot::genesis()),
+            (2, State::Ecology(w)) => State::Ecology(Ecology::genesis(u64::try_from(w.seed)?)),
+            (2, State::Regions(w)) => {
+                State::Regions(RegionalWorld::genesis(u64::try_from(w.seed)?))
             }
             _ => bail!("unsupported save version"),
         };
-        let state = read_head(&db)?;
-        ensure!(state.rules() == origin.rules(), "rules mismatch");
-        if let (State::Ecology(head), State::Ecology(initial)) = (&state, &origin) {
-            ensure!(head.seed == initial.seed, "seed mismatch");
+        if version == 2 {
+            let original: String =
+                db.query_row("SELECT state FROM origin WHERE singleton=1", [], |r| {
+                    r.get(0)
+                })?;
+            ensure!(
+                decode_state(&original, &hash(state.rules()))? == origin,
+                "invalid saved origin"
+            );
         }
         Ok(Self { db, origin })
     }
@@ -326,10 +331,16 @@ fn read_head(db: &Connection) -> Result<State> {
         db.query_row("SELECT state,rules FROM head WHERE singleton=1", [], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })?;
+    decode_state(&text, &rules)
+}
+
+fn decode_state(text: &str, rules: &str) -> Result<State> {
     if rules == hash(RULES) {
-        Ok(State::Pool(serde_json::from_str(&text)?))
+        Ok(State::Pool(serde_json::from_str(text)?))
     } else if rules == hash(ecology::RULES) {
-        Ok(State::Ecology(serde_json::from_str(&text)?))
+        Ok(State::Ecology(serde_json::from_str(text)?))
+    } else if rules == hash(regions::RULES) {
+        Ok(State::Regions(serde_json::from_str(text)?))
     } else {
         bail!("rules mismatch")
     }

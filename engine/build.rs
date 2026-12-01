@@ -22,6 +22,7 @@ fn main() {
         "src/main.rs",
         "src/world.rs",
         "src/ecology.rs",
+        "src/regions.rs",
         "src/store.rs",
         "src/gateway.rs",
         "src/validation.rs",

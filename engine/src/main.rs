@@ -7,7 +7,7 @@ use endless_evolution::{
 use serde_json::{Value, json};
 use std::{env, path::Path, time::Duration};
 
-const USAGE: &str = "endless-evolution <save.db> init [ecology [SEED]] | query | step | replay | propose fixed | propose live MODEL | propose recorded TAPE | audit REQUEST | tape REQUEST | event REV | candidate ID | admit ID --authorize";
+const USAGE: &str = "endless-evolution <save.db> init [ecology|regions [SEED]] | query | step | replay | propose fixed | propose live MODEL | propose recorded TAPE | audit REQUEST | tape REQUEST | event REV | candidate ID | admit ID --authorize";
 fn view(state: State) -> Value {
     let hash = state.digest();
     match state {
@@ -15,6 +15,7 @@ fn view(state: State) -> Value {
             json!({"state":w,"hash":hash,"genome":world::genome(w.uptake_rate),"unit":"game_material_quantum"})
         }
         State::Ecology(w) => json!({"state":w,"hash":hash,"profile":"ecology.v1"}),
+        State::Regions(w) => json!({"state":w,"hash":hash,"profile":"regions.v1"}),
     }
 }
 fn run(args: &[String]) -> Result<Value> {
@@ -28,6 +29,8 @@ fn run(args: &[String]) -> Result<Value> {
             [] => Store::create(path)?,
             ["ecology"] => Store::create_ecology(path, 0)?,
             ["ecology", seed] => Store::create_ecology(path, seed.parse()?)?,
+            ["regions"] => Store::create_regions(path, 0)?,
+            ["regions", seed] => Store::create_regions(path, seed.parse()?)?,
             _ => bail!(USAGE),
         };
         return Ok(view(db.current()?));

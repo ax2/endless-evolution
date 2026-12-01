@@ -2,6 +2,7 @@ use anyhow::{Result, bail};
 use endless_evolution::{
     ecology::Ecology,
     gateway::{self, Fixed, Ollama, Provider, Recording, Tape},
+    regions::{Region, RegionId, RegionalWorld},
     store::Store,
     validation,
     world::{Snapshot, State, genome, hash},
@@ -16,6 +17,122 @@ use std::{
 };
 
 struct Save(PathBuf);
+
+fn material(region: &Region) -> u128 {
+    region.substrate
+        + region
+            .cells
+            .values()
+            .map(|cell| 4 + 2 * cell.reserve)
+            .sum::<u128>()
+}
+
+#[test]
+fn regions_move_one_cell_and_its_reserve_then_apply_local_heat_feedback() -> Result<()> {
+    use RegionId::{East, West};
+    let save = Save::new();
+    let mut db = Store::create_regions(&save.db(), 6)?;
+    let State::Regions(first) = db.advance()? else {
+        panic!("expected regional state")
+    };
+    assert_eq!(
+        (
+            material(&first.regions[&West]),
+            material(&first.regions[&East])
+        ),
+        (20, 16)
+    );
+    assert!(first.regions[&East].cells.is_empty());
+    assert!(db.event(1)?["delta"]["tick"]["migration"].is_null());
+    let State::Regions(second) = db.advance()? else {
+        panic!("expected regional state")
+    };
+    let event = db.event(2)?;
+    assert_eq!(
+        event["delta"]["tick"]["migration"],
+        json!({"cell_id":2,"from":"west","to":"east","material":"6"})
+    );
+    assert!(!second.regions[&West].cells.contains_key(&2));
+    let migrant = &second.regions[&East].cells[&2];
+    assert_eq!((migrant.uptake_rate, migrant.reserve), (3, 1));
+    assert_eq!(
+        (
+            material(&second.regions[&West]),
+            material(&second.regions[&East])
+        ),
+        (14, 22)
+    );
+    assert_eq!(
+        (
+            second.regions[&West].usable_work,
+            second.regions[&West].heat
+        ),
+        (1, 11)
+    );
+    assert_eq!(
+        (
+            second.regions[&East].usable_work,
+            second.regions[&East].heat
+        ),
+        (12, 0)
+    );
+
+    drop(db);
+    let mut db = Store::open(&save.db(), true)?;
+    assert_eq!(db.recover()?, State::Regions(second));
+    db.advance()?;
+    let event = db.event(3)?;
+    let local = &event["delta"]["tick"]["regions"];
+    assert_eq!(local[0]["uptake_penalty"], 1);
+    assert_eq!(local[0]["assimilations"], json!({"4":1}));
+    assert_eq!(local[1]["uptake_penalty"], 0);
+    assert_eq!(local[1]["assimilations"], json!({"2":3}));
+    assert_eq!(local[1]["births"][0]["parent_id"], 2);
+    db.advance()?;
+    let next = db.event(4)?;
+    let warmed = &next["delta"]["tick"]["regions"][1];
+    assert_eq!(warmed["uptake_penalty"], 1);
+    assert_eq!(warmed["assimilations"], json!({"2":2,"5":2}));
+    for _ in 4..12 {
+        let State::Regions(world) = db.advance()? else {
+            panic!("expected regional state")
+        };
+        assert_eq!(world.regions.values().map(material).sum::<u128>(), 36);
+        for region in world.regions.values() {
+            assert_eq!(region.usable_work + region.heat, 12);
+        }
+    }
+    assert_eq!(db.current()?, db.recover()?);
+    Ok(())
+}
+
+#[test]
+fn regional_migration_rolls_back_and_forged_transfer_fails_replay() -> Result<()> {
+    let save = Save::new();
+    let mut db = Store::create_regions(&save.db(), 6)?;
+    assert_eq!(db.current()?, State::Regions(RegionalWorld::genesis(6)));
+    let first = db.advance()?;
+    let sql = Connection::open(save.db())?;
+    sql.execute_batch("CREATE TRIGGER fail_transfer BEFORE UPDATE ON head BEGIN SELECT RAISE(ABORT,'failure injection'); END;")?;
+    assert!(db.advance().is_err());
+    assert!(db.event(2).is_err());
+    assert_eq!(db.recover()?, first);
+    sql.execute_batch("DROP TRIGGER fail_transfer")?;
+    db.advance()?;
+    let mut invalid = db.event(2)?["delta"].clone();
+    invalid["tick"]["migration"]["material"] = json!("4");
+    sql.execute(
+        "UPDATE event SET delta=?1 WHERE revision=2",
+        [invalid.to_string()],
+    )?;
+    assert!(
+        db.recover()
+            .unwrap_err()
+            .to_string()
+            .contains("invalid regional migration")
+    );
+    Ok(())
+}
 
 #[test]
 fn ecology_birth_records_mutation_and_inherits_rate() -> Result<()> {
@@ -45,6 +162,11 @@ fn ecology_birth_records_mutation_and_inherits_rate() -> Result<()> {
     let State::Ecology(second) = db.advance()? else {
         panic!("expected ecology")
     };
+    // Captured from the previous single-region executable.
+    assert_eq!(
+        State::Ecology(second.clone()).digest(),
+        "221e2076839cd77ea4f52de474d3563d1ab53ab11be6311f35c89d362ff6c05a"
+    );
     assert_eq!(
         (second.substrate, second.usable_work, second.heat),
         (18, 14, 10)

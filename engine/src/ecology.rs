@@ -44,7 +44,9 @@ pub struct Tick {
     pub births: Vec<Birth>,
 }
 
-fn decode_assimilations<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u64, u8>, D::Error> {
+pub(crate) fn decode_assimilations<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<u64, u8>, D::Error> {
     // JSON object keys enter the tagged event decoder as strings.
     BTreeMap::<String, u8>::deserialize(d)?
         .into_iter()
@@ -58,7 +60,7 @@ fn decode_assimilations<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u64,
         .collect()
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Birth {
     pub parent_id: u64,
@@ -70,7 +72,7 @@ pub struct Birth {
 }
 
 impl Birth {
-    fn from_draw(parent_id: u64, child_id: u64, rate: u8, mutation_draw: u8) -> Self {
+    pub(crate) fn from_draw(parent_id: u64, child_id: u64, rate: u8, mutation_draw: u8) -> Self {
         let child_rate = if mutation_draw & 3 == 0 {
             rate % 4 + 1
         } else {
@@ -130,55 +132,39 @@ impl Ecology {
     }
 
     fn assimilations(&self) -> BTreeMap<u64, u8> {
-        let demands = self
-            .cells
-            .iter()
-            .map(|(&id, c)| (id, c.uptake_rate))
-            .collect();
-        allocate(
-            demands,
-            self.usable_work.min(self.substrate / 2),
+        assimilation_plan(
+            &self.cells,
+            self.usable_work,
+            self.substrate,
             self.revision,
+            0,
         )
     }
 
     fn after_assimilation(&self, extents: &BTreeMap<u64, u8>) -> Self {
         let mut next = self.clone();
-        for (&id, &extent) in extents {
-            // Each extent converts two substrate and one usable work into
-            // one two-carbon reserve and one heat. Allocation caps both inputs.
-            let extent = u128::from(extent);
-            next.substrate -= 2 * extent;
-            next.usable_work -= extent;
-            next.heat += extent;
-            next.cells.get_mut(&id).unwrap().reserve += extent;
-        }
+        settle_assimilation(
+            &mut next.cells,
+            &mut next.usable_work,
+            &mut next.substrate,
+            &mut next.heat,
+            extents,
+        );
         next
     }
 
     fn birth_slots(&self) -> impl Iterator<Item = (u64, u64)> + use<> {
-        let eligible = self
-            .cells
-            .iter()
-            .filter(|(_, c)| c.reserve >= 2)
-            .map(|(&id, _)| (id, 1))
-            .collect();
         let first_child = self.cells.len() as u64 + 1;
-        allocate(eligible, self.usable_work, self.revision)
-            .into_keys()
-            .zip(first_child..)
+        budgeted_parents(&self.cells, self.usable_work, self.revision).zip(first_child..)
     }
 
     fn mutation_draw(&self, parent: u64) -> u8 {
-        // V1 address: version/branch/kernel/channel domain, seed, window,
-        // parent, and implicit invocation 0 (one slot per parent per tick).
-        // Each numeric component uses exactly eight big-endian bytes.
-        let mut rng = Sha256::new();
-        rng.update(b"ee/ecology.v1/main/copy/uptake-mutation/0");
-        rng.update((self.seed as u64).to_be_bytes());
-        rng.update(self.revision.to_be_bytes());
-        rng.update(parent.to_be_bytes());
-        rng.finalize()[0]
+        mutation_draw(
+            b"ee/ecology.v1/main/copy/uptake-mutation/0",
+            self.seed as u64,
+            self.revision,
+            parent,
+        )
     }
 
     pub(crate) fn plan(&self) -> Result<Tick> {
@@ -212,23 +198,14 @@ impl Ecology {
         let slots: Vec<_> = next.birth_slots().collect();
         ensure!(slots.len() == tick.births.len(), "invalid birth count");
         for ((parent, child), birth) in slots.into_iter().zip(&tick.births) {
-            let cell = next.cells.get_mut(&parent).unwrap();
-            // Fact replay uses the persisted draw and child outcome. It does
-            // not call the RNG or any proposal provider.
-            ensure!(
-                *birth == Birth::from_draw(parent, child, cell.uptake_rate, birth.mutation_draw),
-                "invalid birth lineage or recorded mutation"
-            );
-            cell.reserve -= 2;
-            next.usable_work -= 1;
-            next.heat += 1;
-            next.cells.insert(
+            settle_birth(
+                &mut next.cells,
+                &mut next.usable_work,
+                &mut next.heat,
+                parent,
                 child,
-                Cell {
-                    uptake_rate: birth.child_rate,
-                    reserve: 0,
-                },
-            );
+                birth,
+            )?;
         }
         next.revision = self
             .revision
@@ -237,6 +214,91 @@ impl Ecology {
         next.validate()?;
         Ok(next)
     }
+}
+
+pub(crate) fn assimilation_plan(
+    cells: &BTreeMap<u64, Cell>,
+    work: u128,
+    substrate: u128,
+    revision: u64,
+    penalty: u8,
+) -> BTreeMap<u64, u8> {
+    let demands = cells
+        .iter()
+        .filter_map(|(&id, cell)| {
+            let rate = cell.uptake_rate.saturating_sub(penalty);
+            (rate > 0).then_some((id, rate))
+        })
+        .collect();
+    allocate(demands, work.min(substrate / 2), revision)
+}
+
+pub(crate) fn settle_assimilation(
+    cells: &mut BTreeMap<u64, Cell>,
+    work: &mut u128,
+    substrate: &mut u128,
+    heat: &mut u128,
+    extents: &BTreeMap<u64, u8>,
+) {
+    for (&id, &extent) in extents {
+        // The allocator caps aggregate substrate and work before settling.
+        let extent = u128::from(extent);
+        *substrate -= 2 * extent;
+        *work -= extent;
+        *heat += extent;
+        cells.get_mut(&id).unwrap().reserve += extent;
+    }
+}
+
+pub(crate) fn budgeted_parents(
+    cells: &BTreeMap<u64, Cell>,
+    work: u128,
+    revision: u64,
+) -> impl Iterator<Item = u64> + use<> {
+    let eligible = cells
+        .iter()
+        .filter(|(_, cell)| cell.reserve >= 2)
+        .map(|(&id, _)| (id, 1))
+        .collect();
+    allocate(eligible, work, revision).into_keys()
+}
+
+pub(crate) fn settle_birth(
+    cells: &mut BTreeMap<u64, Cell>,
+    work: &mut u128,
+    heat: &mut u128,
+    parent: u64,
+    child: u64,
+    birth: &Birth,
+) -> Result<()> {
+    let cell = cells.get_mut(&parent).unwrap();
+    // Fact replay checks the saved draw and child outcome without drawing again.
+    ensure!(
+        *birth == Birth::from_draw(parent, child, cell.uptake_rate, birth.mutation_draw),
+        "invalid birth lineage or recorded mutation"
+    );
+    cell.reserve -= 2;
+    *work -= 1;
+    *heat += 1;
+    cells.insert(
+        child,
+        Cell {
+            uptake_rate: birth.child_rate,
+            reserve: 0,
+        },
+    );
+    Ok(())
+}
+
+pub(crate) fn mutation_draw(domain: &[u8], seed: u64, revision: u64, parent: u64) -> u8 {
+    // Domain pins version/branch/kernel/channel and invocation 0.
+    // The remaining logical address fields are eight-byte big-endian values.
+    let mut rng = Sha256::new();
+    rng.update(domain);
+    rng.update(seed.to_be_bytes());
+    rng.update(revision.to_be_bytes());
+    rng.update(parent.to_be_bytes());
+    rng.finalize()[0]
 }
 
 // Divide a capped budget proportionally in integer extents. Equal remainders
