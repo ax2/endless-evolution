@@ -60,8 +60,11 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
     let stdout = child.0.stdout.take().unwrap();
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
+        let mut stdout = BufReader::new(stdout);
         let mut line = String::new();
-        let _ = send.send(BufReader::new(stdout).read_line(&mut line).map(|_| line));
+        let _ = send.send(stdout.read_line(&mut line).map(|_| line));
+        // Keep reading until the child exits, since it prints more startup lines.
+        let _ = std::io::copy(&mut stdout, &mut std::io::sink());
     });
     let ready = receive.recv_timeout(Duration::from_secs(10))??;
     let url = ready
