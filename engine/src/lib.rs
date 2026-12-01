@@ -2,6 +2,7 @@
 
 pub mod body;
 pub mod challenge;
+pub mod commons;
 #[path = "../../design/contracts/core_contract.rs"]
 pub mod contract;
 pub mod ecology;

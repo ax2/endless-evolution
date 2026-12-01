@@ -1,5 +1,6 @@
 use crate::body::{self, Scenario};
 use crate::challenge::{self, Action, Challenge};
+use crate::commons;
 use crate::ecology::{self, Ecology};
 use crate::gateway::{self, Provider, Registered, Tape};
 use crate::regions::{self, RegionalWorld};
@@ -100,6 +101,10 @@ impl Store {
         Self::initialize(path, State::Body(Scenario::genesis()))
     }
 
+    pub fn create_commons(path: &Path) -> Result<Self> {
+        Self::initialize(path, State::Commons(commons::Scenario::genesis()))
+    }
+
     fn initialize(path: &Path, origin: State) -> Result<Self> {
         Self::initialize_with(path, origin, |_| Ok(()))
     }
@@ -153,6 +158,7 @@ impl Store {
             }
             (2, State::Challenge(_)) => State::Challenge(Challenge::genesis()),
             (2, State::Body(_)) => State::Body(Scenario::genesis()),
+            (2, State::Commons(_)) => State::Commons(commons::Scenario::genesis()),
             _ => bail!("unsupported save version"),
         };
         if version == 2 {
@@ -359,6 +365,16 @@ impl Store {
         let after = commit(&tx, &before, &delta)?;
         tx.commit()?;
         Ok(after)
+    }
+
+    pub fn play_commons_turn(&mut self, expected: &str, action: commons::Action) -> Result<State> {
+        self.play_choice(expected, |before| {
+            let State::Commons(scenario) = before else {
+                bail!("E_CHALLENGE_REQUIRED")
+            };
+            let (_, turn) = scenario.preview(action)?;
+            Ok(Delta::Commons { turn })
+        })
     }
 
     pub fn admit(&mut self, id: &str, player_authorized: bool) -> Result<u64> {
@@ -606,6 +622,10 @@ fn decode_state(text: &str, rules: &str) -> Result<State> {
         let scenario: Scenario = serde_json::from_str(text)?;
         scenario.validate()?;
         Ok(State::Body(scenario))
+    } else if rules == hash(commons::RULES) {
+        let scenario: commons::Scenario = serde_json::from_str(text)?;
+        scenario.validate()?;
+        Ok(State::Commons(scenario))
     } else {
         bail!("rules mismatch")
     }

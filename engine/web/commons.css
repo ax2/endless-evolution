@@ -1,0 +1,16 @@
+.villages { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .7rem; padding: 0 1rem 1rem; }
+.village { border: 1px solid var(--line); border-top: 2px solid var(--green); border-radius: 10px; background: #142835; padding: .88rem; }
+.village:last-child { border-top-color: var(--purple); }
+.village h3 { margin: 0 0 .7rem; font-size: .96rem; }
+.village dl { display: grid; grid-template-columns: 1fr 1fr; gap: .65rem .4rem; margin: 0; }
+.village dt { color: var(--dim); font-size: .75rem; }
+.village dd { margin: .24rem 0 0; font-size: 1.04rem; font-weight: 650; }
+.village .skill { color: var(--green); font-size: .78rem; margin-top: .85rem; }
+.crossing,.charter-box { margin: 0 1rem 1rem; padding: .8rem; border: 1px solid var(--line); border-radius: 8px; background: #182a38; }
+.charter-box h3 { font-size: .86rem; }
+.crossing p,.crossing li,.charter-box p { color: var(--dim); font-size: .79rem; line-height: 1.55; }
+.crossing p,.charter-box p { margin-top: .35rem; }
+.crossing ul { list-style: none; padding: 0; margin: .45rem 0 0; }
+.crossing li { padding: .37rem 0; border-top: 1px solid var(--line); }
+#water[data-flood="true"] { color: var(--amber); }
+@media (max-width: 420px) { .villages { padding-inline: .65rem; gap: .45rem; } .village { padding: .55rem; } }

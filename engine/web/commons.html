@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>无尽演化 · 渡口议事</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/body.css">
+<link rel="stylesheet" href="/commons.css">
+<script src="/commons.js" defer></script>
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><span class="mark" aria-hidden="true">◉</span><span>无尽演化<small>ENDLESS EVOLUTION</small></span></div>
+  <button id="new" class="quiet" type="button">新开一局</button>
+</header>
+<main>
+  <nav class="chapters" aria-label="选择章节"><a href="/">双湾复苏</a><a href="/body">潮线之躯</a><a href="/commons" aria-current="page">渡口议事</a><a href="/lab">实验台</a></nav>
+  <section class="intro">
+    <div><h1>渡口议事</h1><p>涨水前把护田经验送过河，让粮食和救济真正抵达。</p></div>
+    <div class="clock"><div><span>天数</span><strong id="day">—</strong></div><div><span>公共粮仓</span><strong id="granary">—</strong></div></div>
+  </section>
+  <p id="error" class="error" role="alert" hidden></p>
+  <div class="play-grid">
+    <section class="habitat" aria-labelledby="villages-title">
+      <div class="section-head"><h2 id="villages-title">渡口两岸</h2><p id="water">第 3 天起涨水</p></div>
+      <div id="villages" class="villages"></div>
+      <div class="crossing">
+        <div class="section-head"><h3>在途与已收到的消息</h3><span>过河用时 1 天</span></div>
+        <p id="report"></p>
+        <ul id="transit"></ul>
+      </div>
+      <div class="charter-box">
+        <h3 id="charter">救济协定</h3>
+        <p>两村同意后，山村拨 3 粮入仓。议事会收到河村少于 2 粮的报告时，从公共粮仓发出 2 粮。</p>
+      </div>
+    </section>
+    <aside class="mission">
+      <div class="section-head"><h2>六日目标</h2><span id="outcome"></span></div>
+      <ul id="goals" class="goals"></ul>
+      <div class="section-head decision-head"><h3 id="choice-title">提出下一日议案</h3><button id="advance" type="button" class="primary" disabled>确认并推进</button></div>
+      <fieldset id="choices" aria-labelledby="choice-title" disabled>
+        <label><input name="action" type="radio" value="observe" checked><span>保持观察<small>村民继续收成与分餐</small></span></label>
+        <label><input name="action" type="radio" value="teach"><span>派信使教学<small>山村付 1 粮信使口粮，河村收到后需实践一天</small></span></label>
+        <label><input name="action" type="radio" value="charter"><span>提议救济协定<small>需两村同意，山村代表先看库存报告</small></span></label>
+        <label><input name="action" type="radio" value="gift"><span>请求山村送粮<small>调运 2 粮，另付 1 粮信使口粮</small></span></label>
+      </fieldset>
+      <section class="preview">
+        <div class="section-head"><h3>下一日对照</h3><span>提交前预览</span></div>
+        <div id="forecast" aria-live="polite"></div>
+      </section>
+    </aside>
+  </div>
+  <section class="history">
+    <div class="section-head"><h2>议事与交割账</h2><button id="verify" class="quiet" type="button">验证回放</button></div>
+    <p id="verification" role="status"></p>
+    <div id="history"><p>推进后可查看表决、送达、收成和分餐记录。</p></div>
+  </section>
+</main>
+<dialog id="restart"><h2>重开渡口议事？</h2><p>当前一局会保留在独立存档中。</p><div><button id="cancel" type="button" class="quiet" autofocus>取消</button><button id="confirm" type="button" class="primary">开始新一局</button></div></dialog>
+</body>
+</html>

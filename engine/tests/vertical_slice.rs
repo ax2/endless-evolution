@@ -2,6 +2,7 @@ use anyhow::{Result, bail};
 use endless_evolution::{
     body::{Action as BodyAction, Site},
     challenge::Action,
+    commons::{Action as CommonsAction, Cargo, Knowledge},
     ecology::Ecology,
     gateway::{self, Fixed, Ollama, Provider, Recording, Tape},
     regions::{Region, RegionId, RegionalWorld},
@@ -19,6 +20,147 @@ use std::{
 };
 
 struct Save(PathBuf);
+
+#[test]
+fn commons_distinguishes_delivery_practice_and_authorized_relief() -> Result<()> {
+    use CommonsAction::*;
+    let save = Save::new();
+    let mut db = Store::create_commons(&save.db())?;
+    let initial = db.current()?;
+    let State::Commons(opening) = &initial else {
+        panic!("expected commons scenario")
+    };
+    let (declined, turn) = opening.preview(Charter)?;
+    assert!(!declined.charter);
+    assert_eq!(
+        serde_json::to_value(turn)?["effects"][0]["reason"],
+        "need_report"
+    );
+    assert_eq!(db.current()?, initial);
+    let first = db.play_commons_turn(&initial.digest(), Teach)?;
+    let State::Commons(sent) = &first else {
+        panic!("expected commons scenario")
+    };
+    assert_eq!(sent.villages[1].knowledge, Knowledge::Unknown);
+    assert_eq!(sent.in_transit[0].kind, Cargo::Lesson);
+    assert_eq!(sent.in_transit[0].due_day, 2);
+    let second = db.play_commons_turn(&first.digest(), Charter)?;
+    let State::Commons(learned) = &second else {
+        panic!("expected commons scenario")
+    };
+    assert_eq!(
+        (
+            learned.granary,
+            learned.villages[1].grain,
+            learned.villages[1].field
+        ),
+        (3, 0, 15)
+    );
+    assert_eq!(learned.villages[1].knowledge, Knowledge::Practiced);
+    let events = db.event(2)?["delta"]["turn"]["effects"].clone();
+    let events = events.as_array().unwrap();
+    assert_eq!(events[0]["kind"], "arrival");
+    assert!(events.iter().any(|event| event["kind"] == "practice"));
+    let third = db.play_commons_turn(&second.digest(), Observe)?;
+    let State::Commons(dispatch) = &third else {
+        panic!("expected commons scenario")
+    };
+    assert_eq!(
+        (
+            dispatch.granary,
+            dispatch.delivered_relief,
+            dispatch.villages[1].field
+        ),
+        (1, 0, 13)
+    );
+    assert!(
+        dispatch
+            .in_transit
+            .iter()
+            .any(|s| s.kind == Cargo::Relief && s.due_day == 4)
+    );
+    let fourth = db.play_commons_turn(&third.digest(), Observe)?;
+    let State::Commons(arrival) = &fourth else {
+        panic!("expected commons scenario")
+    };
+    assert_eq!(
+        (arrival.delivered_relief, arrival.villages[1].grain),
+        (2, 2)
+    );
+    assert!(db.play_commons_turn(&third.digest(), Observe).is_err());
+    drop(db);
+    assert_eq!(Store::open(&save.db(), false)?.recover()?, fourth);
+    Ok(())
+}
+
+#[test]
+fn commons_winning_routes_conserve_grain_and_observation_has_meal_shortage() -> Result<()> {
+    use CommonsAction::*;
+    for (choices, outcome, missed) in [
+        (
+            [Teach, Charter, Observe, Observe, Observe, Observe],
+            "won",
+            0,
+        ),
+        ([Gift, Teach, Charter, Observe, Observe, Observe], "won", 0),
+        ([Observe; 6], "lost", 7),
+    ] {
+        let save = Save::new();
+        let mut db = Store::create_commons(&save.db())?;
+        for choice in choices {
+            let state = db.play_commons_turn(&db.current()?.digest(), choice)?;
+            let State::Commons(world) = state else {
+                panic!("expected commons scenario")
+            };
+            let farms = world
+                .villages
+                .iter()
+                .map(|v| u16::from(v.field) + u16::from(v.grain))
+                .sum::<u16>();
+            let in_transit = world
+                .in_transit
+                .iter()
+                .filter(|s| matches!(s.kind, Cargo::Gift | Cargo::Relief))
+                .map(|s| u16::from(s.amount))
+                .sum::<u16>();
+            assert_eq!(
+                farms + in_transit + u16::from(world.granary) + u16::from(world.consumed),
+                57
+            );
+        }
+        let final_state = db.recover()?;
+        let State::Commons(world) = &final_state else {
+            panic!("expected commons scenario")
+        };
+        assert_eq!(world.outcome(), outcome);
+        assert_eq!(world.villages[1].missed, missed);
+        assert!(
+            db.play_commons_turn(&final_state.digest(), Observe)
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn commons_detects_a_forged_vote_during_replay() -> Result<()> {
+    let save = Save::new();
+    let mut db = Store::create_commons(&save.db())?;
+    db.play_commons_turn(&db.current()?.digest(), CommonsAction::Charter)?;
+    let mut delta = db.event(1)?["delta"].clone();
+    delta["turn"]["effects"][0]["reason"] = json!("consent");
+    Connection::open(save.db())?.execute(
+        "UPDATE event SET delta=?1 WHERE revision=1",
+        [delta.to_string()],
+    )?;
+    assert!(
+        db.recover()
+            .unwrap_err()
+            .to_string()
+            .contains("committed decision")
+    );
+    Ok(())
+}
 
 #[test]
 fn bay_experiments_replay_distinct_migration_and_conserve_material() -> Result<()> {

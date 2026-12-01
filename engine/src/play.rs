@@ -2,6 +2,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use endless_evolution::{
     body::{self, Scenario},
     challenge::{Action, Challenge, TURNS},
+    commons,
     store::{LabChapter, Store},
     world::State,
 };
@@ -22,16 +23,22 @@ const BODY_SCRIPT: &str = include_str!("../web/body.js");
 const LAB_INDEX: &str = include_str!("../web/lab.html");
 const LAB_STYLE: &str = include_str!("../web/lab.css");
 const LAB_SCRIPT: &str = include_str!("../web/lab.js");
+const COMMONS_INDEX: &str = include_str!("../web/commons.html");
+const COMMONS_STYLE: &str = include_str!("../web/commons.css");
+const COMMONS_SCRIPT: &str = include_str!("../web/commons.js");
 
 pub fn serve(directory: &Path, port: u16) -> Result<()> {
     let server = Server::http(("127.0.0.1", port)).map_err(|e| anyhow!("{e}"))?;
     let mut session = Session::open(directory, Chapter::Bay)?;
     let mut body = Session::open(directory, Chapter::Body)?;
+    let mut commons = Session::open(directory, Chapter::Commons)?;
     let address = format!("127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
     println!("无尽演化 · 打开 http://{address}/");
     println!("存档目录 {}", directory.display());
     for mut request in server.incoming_requests() {
-        let selected = if request.url().starts_with("/api/body/")
+        let selected = if request.url().starts_with("/api/commons/") {
+            &mut commons
+        } else if request.url().starts_with("/api/body/")
             || (request.url().starts_with("/api/lab") && !request.url().starts_with("/api/lab/bay"))
         {
             &mut body
@@ -66,6 +73,7 @@ struct Session {
 enum Chapter {
     Bay,
     Body,
+    Commons,
 }
 
 impl Chapter {
@@ -73,6 +81,7 @@ impl Chapter {
         match self {
             Self::Bay => "bay-",
             Self::Body => "body-",
+            Self::Commons => "commons-",
         }
     }
 }
@@ -127,6 +136,7 @@ impl Session {
         match self.chapter {
             Chapter::Bay => Store::create_challenge(&self.path(next))?,
             Chapter::Body => Store::create_body(&self.path(next))?,
+            Chapter::Commons => Store::create_commons(&self.path(next))?,
         };
         self.id = next;
         Ok(())
@@ -158,6 +168,13 @@ impl Session {
                     "release":disabled(chapter,body::Action::Release)
                 });
             }
+            Chapter::Commons => {
+                let chapter = commons_chapter(&state)?;
+                result["state"] = json!(chapter);
+                result["goals"] = json!(chapter.goals());
+                result["outcome"] = json!(chapter.outcome());
+                result["limit"] = json!(commons::DAYS);
+            }
         }
         Ok(result)
     }
@@ -188,6 +205,7 @@ impl Session {
             let chapter = match self.chapter {
                 Chapter::Bay => LabChapter::Bay,
                 Chapter::Body => LabChapter::Body,
+                Chapter::Commons => return (404, JSON, json!({"error":"E_NOT_FOUND"}).to_string()),
             };
             return match crate::lab::handle(&self.directory, chapter, self.id, r) {
                 Some(Ok(value)) => (200, JSON, value.to_string()),
@@ -197,11 +215,21 @@ impl Session {
         }
         let api = path
             .strip_prefix("/api/body/")
+            .or_else(|| path.strip_prefix("/api/commons/"))
             .or_else(|| path.strip_prefix("/api/"));
         match (r.method(), path, api) {
             (&Method::Get, "/", _) => return (200, "text/html; charset=utf-8", INDEX.into()),
             (&Method::Get, "/body", _) => {
                 return (200, "text/html; charset=utf-8", BODY_INDEX.into());
+            }
+            (&Method::Get, "/commons", _) => {
+                return (200, "text/html; charset=utf-8", COMMONS_INDEX.into());
+            }
+            (&Method::Get, "/commons.css", _) => {
+                return (200, "text/css; charset=utf-8", COMMONS_STYLE.into());
+            }
+            (&Method::Get, "/commons.js", _) => {
+                return (200, "text/javascript; charset=utf-8", COMMONS_SCRIPT.into());
             }
             (&Method::Get, "/lab" | "/lab/bay", _) => {
                 return (200, "text/html; charset=utf-8", LAB_INDEX.into());
@@ -278,6 +306,20 @@ impl Session {
                             "selected_turn":selected_turn}),
                         )
                     }
+                    Chapter::Commons => {
+                        let choice: Choice<commons::Action> = self.action(&body, &state)?;
+                        if route == "turn" {
+                            store.play_commons_turn(&choice.expected, choice.action)?;
+                            return self.summary(&store);
+                        }
+                        let chapter = commons_chapter(&state)?;
+                        let (natural, natural_turn) = chapter.preview(commons::Action::Observe)?;
+                        let (selected, selected_turn) = chapter.preview(choice.action)?;
+                        Ok(
+                            json!({"natural":natural,"selected":selected,"natural_turn":natural_turn,
+                                 "selected_turn":selected_turn}),
+                        )
+                    }
                 }
             }
             _ => unreachable!(),
@@ -312,6 +354,13 @@ fn body_chapter(state: &State) -> Result<&Scenario> {
 fn challenge(state: &State) -> Result<&Challenge> {
     match state {
         State::Challenge(w) => Ok(w),
+        _ => Err(anyhow!("E_CHALLENGE_REQUIRED")),
+    }
+}
+
+fn commons_chapter(state: &State) -> Result<&commons::Scenario> {
+    match state {
+        State::Commons(scenario) => Ok(scenario),
         _ => Err(anyhow!("E_CHALLENGE_REQUIRED")),
     }
 }
