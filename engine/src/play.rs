@@ -4,6 +4,7 @@ use endless_evolution::{
     challenge::{Action, Challenge, TURNS},
     commons,
     store::{LabChapter, Store},
+    workshop,
     world::State,
 };
 use serde::Deserialize;
@@ -26,17 +27,23 @@ const LAB_SCRIPT: &str = include_str!("../web/lab.js");
 const COMMONS_INDEX: &str = include_str!("../web/commons.html");
 const COMMONS_STYLE: &str = include_str!("../web/commons.css");
 const COMMONS_SCRIPT: &str = include_str!("../web/commons.js");
+const WORKSHOP_INDEX: &str = include_str!("../web/workshop.html");
+const WORKSHOP_STYLE: &str = include_str!("../web/workshop.css");
+const WORKSHOP_SCRIPT: &str = include_str!("../web/workshop.js");
 
 pub fn serve(directory: &Path, port: u16) -> Result<()> {
     let server = Server::http(("127.0.0.1", port)).map_err(|e| anyhow!("{e}"))?;
     let mut session = Session::open(directory, Chapter::Bay)?;
     let mut body = Session::open(directory, Chapter::Body)?;
     let mut commons = Session::open(directory, Chapter::Commons)?;
+    let mut workshop = Session::open(directory, Chapter::Workshop)?;
     let address = format!("127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
     println!("无尽演化 · 打开 http://{address}/");
     println!("存档目录 {}", directory.display());
     for mut request in server.incoming_requests() {
-        let selected = if request.url().starts_with("/api/commons/") {
+        let selected = if request.url().starts_with("/api/workshop/") {
+            &mut workshop
+        } else if request.url().starts_with("/api/commons/") {
             &mut commons
         } else if request.url().starts_with("/api/body/")
             || (request.url().starts_with("/api/lab") && !request.url().starts_with("/api/lab/bay"))
@@ -74,6 +81,7 @@ enum Chapter {
     Bay,
     Body,
     Commons,
+    Workshop,
 }
 
 impl Chapter {
@@ -82,6 +90,7 @@ impl Chapter {
             Self::Bay => "bay-",
             Self::Body => "body-",
             Self::Commons => "commons-",
+            Self::Workshop => "workshop-",
         }
     }
 }
@@ -137,6 +146,7 @@ impl Session {
             Chapter::Bay => Store::create_challenge(&self.path(next))?,
             Chapter::Body => Store::create_body(&self.path(next))?,
             Chapter::Commons => Store::create_commons(&self.path(next))?,
+            Chapter::Workshop => Store::create_workshop(&self.path(next))?,
         };
         self.id = next;
         Ok(())
@@ -175,6 +185,19 @@ impl Session {
                 result["outcome"] = json!(chapter.outcome());
                 result["limit"] = json!(commons::DAYS);
             }
+            Chapter::Workshop => {
+                let chapter = workshop_chapter(&state)?;
+                result["state"] = json!(chapter);
+                result["goals"] = json!(chapter.goals());
+                result["outcome"] = json!(chapter.outcome());
+                result["limit"] = json!(workshop::LIMIT);
+                result["available"] = json!(
+                    workshop::Action::ALL
+                        .into_iter()
+                        .filter(|choice| chapter.preview(*choice).is_ok())
+                        .collect::<Vec<_>>()
+                );
+            }
         }
         Ok(result)
     }
@@ -205,7 +228,9 @@ impl Session {
             let chapter = match self.chapter {
                 Chapter::Bay => LabChapter::Bay,
                 Chapter::Body => LabChapter::Body,
-                Chapter::Commons => return (404, JSON, json!({"error":"E_NOT_FOUND"}).to_string()),
+                Chapter::Commons | Chapter::Workshop => {
+                    return (404, JSON, json!({"error":"E_NOT_FOUND"}).to_string());
+                }
             };
             return match crate::lab::handle(&self.directory, chapter, self.id, r) {
                 Some(Ok(value)) => (200, JSON, value.to_string()),
@@ -216,6 +241,7 @@ impl Session {
         let api = path
             .strip_prefix("/api/body/")
             .or_else(|| path.strip_prefix("/api/commons/"))
+            .or_else(|| path.strip_prefix("/api/workshop/"))
             .or_else(|| path.strip_prefix("/api/"));
         match (r.method(), path, api) {
             (&Method::Get, "/", _) => return (200, "text/html; charset=utf-8", INDEX.into()),
@@ -230,6 +256,19 @@ impl Session {
             }
             (&Method::Get, "/commons.js", _) => {
                 return (200, "text/javascript; charset=utf-8", COMMONS_SCRIPT.into());
+            }
+            (&Method::Get, "/workshop", _) => {
+                return (200, "text/html; charset=utf-8", WORKSHOP_INDEX.into());
+            }
+            (&Method::Get, "/workshop.css", _) => {
+                return (200, "text/css; charset=utf-8", WORKSHOP_STYLE.into());
+            }
+            (&Method::Get, "/workshop.js", _) => {
+                return (
+                    200,
+                    "text/javascript; charset=utf-8",
+                    WORKSHOP_SCRIPT.into(),
+                );
             }
             (&Method::Get, "/lab" | "/lab/bay", _) => {
                 return (200, "text/html; charset=utf-8", LAB_INDEX.into());
@@ -320,6 +359,16 @@ impl Session {
                                  "selected_turn":selected_turn}),
                         )
                     }
+                    Chapter::Workshop => {
+                        let choice: Choice<workshop::Action> = self.action(&body, &state)?;
+                        if route == "turn" {
+                            store.play_workshop_turn(&choice.expected, choice.action)?;
+                            return self.summary(&store);
+                        }
+                        let (selected, selected_turn) =
+                            workshop_chapter(&state)?.preview(choice.action)?;
+                        Ok(json!({"selected":selected,"selected_turn":selected_turn}))
+                    }
                 }
             }
             _ => unreachable!(),
@@ -361,6 +410,13 @@ fn challenge(state: &State) -> Result<&Challenge> {
 fn commons_chapter(state: &State) -> Result<&commons::Scenario> {
     match state {
         State::Commons(scenario) => Ok(scenario),
+        _ => Err(anyhow!("E_CHALLENGE_REQUIRED")),
+    }
+}
+
+fn workshop_chapter(state: &State) -> Result<&workshop::Scenario> {
+    match state {
+        State::Workshop(chapter) => Ok(chapter),
         _ => Err(anyhow!("E_CHALLENGE_REQUIRED")),
     }
 }

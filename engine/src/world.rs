@@ -70,7 +70,8 @@ impl Snapshot {
             | Delta::Regions { .. }
             | Delta::Challenge { .. }
             | Delta::Body { .. }
-            | Delta::Commons { .. } => {
+            | Delta::Commons { .. }
+            | Delta::Workshop { .. } => {
                 anyhow::bail!("delta does not match pool rules")
             }
             Delta::Uptake { amount } => (*amount, &mut next.biomass),
@@ -115,6 +116,9 @@ impl Snapshot {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Delta {
+    Workshop {
+        turn: crate::workshop::Turn,
+    },
     Commons {
         turn: crate::commons::Turn,
     },
@@ -148,6 +152,7 @@ pub enum Delta {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum State {
+    Workshop(crate::workshop::Scenario),
     Commons(crate::commons::Scenario),
     Body(crate::body::Scenario),
     Challenge(crate::challenge::Challenge),
@@ -165,6 +170,7 @@ impl State {
             Self::Challenge(w) => w.world.revision,
             Self::Body(w) => u64::from(w.turn),
             Self::Commons(w) => u64::from(w.day),
+            Self::Workshop(w) => u64::from(w.shift),
         }
     }
 
@@ -176,6 +182,7 @@ impl State {
             Self::Challenge(_) => crate::challenge::rules(),
             Self::Body(_) => crate::body::RULES,
             Self::Commons(_) => crate::commons::RULES,
+            Self::Workshop(_) => crate::workshop::RULES,
         }
     }
 
@@ -187,6 +194,7 @@ impl State {
             Self::Challenge(w) => hash(serde_json::to_vec(&(hash(self.rules()), w)).unwrap()),
             Self::Body(w) => hash(serde_json::to_vec(&(hash(self.rules()), w)).unwrap()),
             Self::Commons(w) => hash(serde_json::to_vec(&(hash(self.rules()), w)).unwrap()),
+            Self::Workshop(w) => hash(serde_json::to_vec(&(hash(self.rules()), w)).unwrap()),
         }
     }
 
@@ -202,7 +210,7 @@ impl State {
             Self::Pool(w) => Ok(w.tick()),
             Self::Ecology(w) => Ok(Delta::Ecology { tick: w.plan()? }),
             Self::Regions(w) => Ok(Delta::Regions { tick: w.plan()? }),
-            Self::Challenge(_) | Self::Body(_) | Self::Commons(_) => {
+            Self::Challenge(_) | Self::Body(_) | Self::Commons(_) | Self::Workshop(_) => {
                 anyhow::bail!("E_CHALLENGE_CHOICE_REQUIRED")
             }
         }
@@ -210,6 +218,7 @@ impl State {
 
     pub(crate) fn apply(&self, delta: &Delta) -> Result<Self> {
         match (self, delta) {
+            (Self::Workshop(w), Delta::Workshop { turn }) => Ok(Self::Workshop(w.apply(turn)?)),
             (Self::Commons(w), Delta::Commons { turn }) => Ok(Self::Commons(w.apply(turn)?)),
             (Self::Body(w), Delta::Body { turn }) => Ok(Self::Body(w.apply(turn)?)),
             (Self::Ecology(w), Delta::Ecology { tick }) => Ok(Self::Ecology(w.apply(tick)?)),

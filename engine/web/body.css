@@ -1,4 +1,4 @@
-.chapters { display: flex; gap: .35rem; margin: 0 0 1.25rem; }
+.chapters { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0 0 1.25rem; }
 .chapters a { color: var(--dim); text-decoration: none; font-size: .81rem; padding: .4rem .7rem; border-bottom: 2px solid transparent; }
 .chapters a:hover, .chapters a[aria-current] { color: var(--green); border-bottom-color: var(--green); }
 .chapters a:focus-visible { outline: 2px solid var(--purple); outline-offset: 3px; }

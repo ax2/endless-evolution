@@ -4,6 +4,7 @@ use crate::commons;
 use crate::ecology::{self, Ecology};
 use crate::gateway::{self, Provider, Registered, Tape};
 use crate::regions::{self, RegionalWorld};
+use crate::workshop;
 use crate::world::{BUILD, Delta, RULES, Snapshot, State, genome, hash};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -105,6 +106,10 @@ impl Store {
         Self::initialize(path, State::Commons(commons::Scenario::genesis()))
     }
 
+    pub fn create_workshop(path: &Path) -> Result<Self> {
+        Self::initialize(path, State::Workshop(workshop::Scenario::genesis()))
+    }
+
     fn initialize(path: &Path, origin: State) -> Result<Self> {
         Self::initialize_with(path, origin, |_| Ok(()))
     }
@@ -159,6 +164,7 @@ impl Store {
             (2, State::Challenge(_)) => State::Challenge(Challenge::genesis()),
             (2, State::Body(_)) => State::Body(Scenario::genesis()),
             (2, State::Commons(_)) => State::Commons(commons::Scenario::genesis()),
+            (2, State::Workshop(_)) => State::Workshop(workshop::Scenario::genesis()),
             _ => bail!("unsupported save version"),
         };
         if version == 2 {
@@ -374,6 +380,20 @@ impl Store {
             };
             let (_, turn) = scenario.preview(action)?;
             Ok(Delta::Commons { turn })
+        })
+    }
+
+    pub fn play_workshop_turn(
+        &mut self,
+        expected: &str,
+        action: workshop::Action,
+    ) -> Result<State> {
+        self.play_choice(expected, |before| {
+            let State::Workshop(scenario) = before else {
+                bail!("E_CHALLENGE_REQUIRED")
+            };
+            let (_, turn) = scenario.preview(action)?;
+            Ok(Delta::Workshop { turn })
         })
     }
 
@@ -626,6 +646,10 @@ fn decode_state(text: &str, rules: &str) -> Result<State> {
         let scenario: commons::Scenario = serde_json::from_str(text)?;
         scenario.validate()?;
         Ok(State::Commons(scenario))
+    } else if rules == hash(workshop::RULES) {
+        let scenario: workshop::Scenario = serde_json::from_str(text)?;
+        scenario.validate()?;
+        Ok(State::Workshop(scenario))
     } else {
         bail!("rules mismatch")
     }

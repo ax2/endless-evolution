@@ -10,4 +10,5 @@ pub mod gateway;
 pub mod regions;
 pub mod store;
 pub mod validation;
+pub mod workshop;
 pub mod world;

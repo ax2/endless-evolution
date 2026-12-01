@@ -8,6 +8,7 @@ use endless_evolution::{
     regions::{Region, RegionId, RegionalWorld},
     store::{LabChapter, Store},
     validation,
+    workshop::{Action as ShopAction, Design, Stage},
     world::{Snapshot, State, genome, hash},
 };
 use rusqlite::Connection;
@@ -20,6 +21,173 @@ use std::{
 };
 
 struct Save(PathBuf);
+
+#[test]
+fn workshop_provenance_and_production_have_distinct_committed_stages() -> Result<()> {
+    use ShopAction::*;
+    let save = Save::new();
+    let mut db = Store::create_workshop(&save.db())?;
+    let initial = db.current()?;
+    assert!(
+        db.play_workshop_turn(&initial.digest(), Reserve(Design::Pulse))
+            .is_err()
+    );
+    assert!(
+        db.play_workshop_turn(&initial.digest(), Replicate(Design::Pulse))
+            .is_err()
+    );
+    assert_eq!(db.current()?, initial);
+    let first = db.play_workshop_turn(&initial.digest(), Trial(Design::Pulse))?;
+    assert_eq!(
+        db.event(1)?["delta"]["turn"]["effects"][0]["measurement"]["candidate_error"],
+        5
+    );
+    let shipment = db.play_workshop_turn(&first.digest(), Order)?;
+    assert!(db.play_workshop_turn(&first.digest(), Order).is_err());
+    let replication = db.play_workshop_turn(&shipment.digest(), Replicate(Design::Pulse))?;
+    let State::Workshop(snapshot) = &replication else {
+        panic!("expected workshop")
+    };
+    assert_eq!(snapshot.transit.as_ref().unwrap().due, 4);
+    assert_eq!(snapshot.stock.plates, 3);
+    assert_eq!(snapshot.evidence[0].replication.unwrap().control_error, 9);
+    assert!(!snapshot.evidence[0].qualified);
+    let ready = db.play_workshop_turn(&replication.digest(), Calibrate(Design::Pulse))?;
+    let State::Workshop(snapshot) = &ready else {
+        panic!("expected workshop")
+    };
+    assert_eq!(
+        (snapshot.stock.plates, snapshot.stock.boards, snapshot.scrap),
+        (8, 3, 3)
+    );
+    assert!(snapshot.transit.is_none() && snapshot.evidence[0].qualified);
+    let placed = db.play_workshop_turn(&ready.digest(), Reserve(Design::Pulse))?;
+    let State::Workshop(snapshot) = &placed else {
+        panic!("expected workshop")
+    };
+    assert_eq!(snapshot.job.as_ref().unwrap().stage, Stage::Reserved);
+    assert!(db.play_workshop_turn(&placed.digest(), Inspect).is_err());
+    let started = db.play_workshop_turn(&placed.digest(), Observe)?;
+    let State::Workshop(snapshot) = &started else {
+        panic!("expected workshop")
+    };
+    assert_eq!(snapshot.job.as_ref().unwrap().stage, Stage::Assembling);
+    let assembled = db.play_workshop_turn(&started.digest(), Observe)?;
+    let State::Workshop(snapshot) = &assembled else {
+        panic!("expected workshop")
+    };
+    assert_eq!(snapshot.job.as_ref().unwrap().stage, Stage::AwaitingQc);
+    assert_eq!(snapshot.scrap, 4);
+    assert!(snapshot.device.is_none());
+    let inspected = db.play_workshop_turn(&assembled.digest(), Inspect)?;
+    let launch = db.play_workshop_turn(&inspected.digest(), Launch)?;
+    let State::Workshop(launched) = &launch else {
+        panic!("expected workshop")
+    };
+    assert_eq!(
+        (launched.work, launched.device.as_ref().unwrap().charge),
+        (6, 5)
+    );
+    let first_station = db.play_workshop_turn(&launch.digest(), Observe)?;
+    let State::Workshop(one) = &first_station else {
+        panic!("expected workshop")
+    };
+    assert_eq!((one.work, one.device.as_ref().unwrap().readings), (6, 1));
+    let last = db.play_workshop_turn(&first_station.digest(), Observe)?;
+    let State::Workshop(done) = &last else {
+        panic!("expected workshop")
+    };
+    assert_eq!(done.outcome(), "won");
+    assert_eq!(
+        (done.work, done.heat, done.device.as_ref().unwrap().charge),
+        (6, 17, 1)
+    );
+    drop(db);
+    assert_eq!(Store::open(&save.db(), false)?.recover()?, last);
+    Ok(())
+}
+
+#[test]
+fn workshop_cancellation_and_underpowered_deployment_have_measurable_costs() -> Result<()> {
+    use ShopAction::*;
+    for (charge_choice, outcome, reading_count) in [(Launch, "won", 2), (LaunchLean, "lost", 1)] {
+        let save = Save::new();
+        let mut db = Store::create_workshop(&save.db())?;
+        let design = Design::Buffer;
+        let mut state = db.current()?;
+        for action in [
+            Trial(design),
+            Order,
+            Replicate(design),
+            Calibrate(design),
+            Reserve(design),
+            Cancel,
+        ] {
+            state = db.play_workshop_turn(&state.digest(), action)?;
+        }
+        let State::Workshop(cancelled) = &state else {
+            panic!("expected workshop")
+        };
+        assert_eq!(
+            (
+                cancelled.stock.plates,
+                cancelled.stock.boards,
+                cancelled.work,
+                cancelled.scrap
+            ),
+            (8, 3, 16, 3)
+        );
+        assert!(cancelled.job.is_none());
+        for action in [
+            Reserve(design),
+            Observe,
+            Observe,
+            Inspect,
+            charge_choice,
+            Observe,
+            Observe,
+        ] {
+            state = db.play_workshop_turn(&state.digest(), action)?;
+        }
+        let State::Workshop(done) = &state else {
+            panic!("expected workshop")
+        };
+        let device = done.device.as_ref().unwrap();
+        assert_eq!(
+            (done.shift, done.outcome(), device.readings),
+            (13, outcome, reading_count)
+        );
+        assert_eq!((device.material.plates, device.material.boards), (5, 1));
+        assert_eq!(
+            u16::from(done.work) + u16::from(done.heat) + u16::from(device.charge),
+            24
+        );
+        assert_eq!(done.stock.plates + done.scrap + device.material.plates, 11);
+        assert_eq!(done.stock.boards + device.material.boards, 3);
+        assert_eq!(db.recover()?, state);
+    }
+    Ok(())
+}
+
+#[test]
+fn workshop_replay_rejects_changed_measurements() -> Result<()> {
+    let save = Save::new();
+    let mut db = Store::create_workshop(&save.db())?;
+    db.play_workshop_turn(&db.current()?.digest(), ShopAction::Trial(Design::Buffer))?;
+    let mut raw = db.event(1)?["delta"].clone();
+    raw["turn"]["effects"][0]["measurement"]["candidate_error"] = json!(1);
+    Connection::open(save.db())?.execute(
+        "UPDATE event SET delta=?1 WHERE revision=1",
+        [raw.to_string()],
+    )?;
+    assert!(
+        db.recover()
+            .unwrap_err()
+            .to_string()
+            .contains("committed production")
+    );
+    Ok(())
+}
 
 #[test]
 fn commons_distinguishes_delivery_practice_and_authorized_relief() -> Result<()> {

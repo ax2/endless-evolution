@@ -21,6 +21,7 @@ fn view(state: State) -> Value {
         State::Challenge(w) => json!({"state":w,"hash":hash,"profile":"challenge.v1"}),
         State::Body(w) => json!({"state":w,"hash":hash,"profile":"body.v1"}),
         State::Commons(w) => json!({"state":w,"hash":hash,"profile":"commons.v1"}),
+        State::Workshop(w) => json!({"state":w,"hash":hash,"profile":"workshop.v1"}),
     }
 }
 fn run(args: &[String]) -> Result<Value> {
