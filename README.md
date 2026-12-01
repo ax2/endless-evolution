@@ -2,6 +2,12 @@
 
 一个用 Rust 维护世界状态的自动进化沙盒。长期设计从遗传和生态延伸到文明、跨载体生命与星际传播。目前有四个可玩章节，从 **双湾复苏** 到 **回响工坊**。前两章可在 **演化实验台**中开分支。命令行同时支持 I0 候选实验和 I1 多区域生态。
 
+## Windows 启动
+
+从 [GitHub Releases](https://github.com/ax2/endless-evolution/releases) 下载 `endless-evolution.exe`，放到自己可写的目录后双击。程序会启动本机服务并打开游戏页面。若浏览器没有自动打开，打开启动窗口显示的 `http://127.0.0.1:端口/`。游玩时保留启动窗口。
+
+双击启动会在程序旁边使用 `saves/`。从仓库的 `target/debug` 或 `target/release` 启动时，会使用仓库根目录的 `saves/`。原有命令 `endless-evolution.exe play [保存目录] [端口]` 仍可用，启动路径保持由命令和当前目录决定。
+
 ## 第四章 · 回响工坊
 
 运行 `endless-evolution.exe play`，进入「回响工坊」。在 13 个工班内交付一台样机，使其用机载电量完成两站巡检。

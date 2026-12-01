@@ -23,6 +23,72 @@ use std::{
 struct Save(PathBuf);
 
 #[test]
+fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> Result<()> {
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+        process::{Child, Command, Stdio},
+        sync::mpsc,
+    };
+    struct Running(Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let scratch = Save::new();
+    let portable = scratch.0.join("试玩副本");
+    fs::create_dir(&portable)?;
+    let binary = Path::new(env!("CARGO_BIN_EXE_endless-evolution"));
+    let executable = portable.join(binary.file_name().unwrap());
+    if fs::hard_link(binary, &executable).is_err() {
+        fs::copy(binary, &executable)?;
+    }
+    let _busy_port = TcpListener::bind(("127.0.0.1", 7878)).ok();
+    let mut child = Running(
+        Command::new(executable)
+            .env("EE_NO_BROWSER", "1")
+            .current_dir(&scratch.0)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?,
+    );
+    let stdout = child.0.stdout.take().unwrap();
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = send.send(BufReader::new(stdout).read_line(&mut line).map(|_| line));
+    });
+    let ready = receive.recv_timeout(Duration::from_secs(10))??;
+    let url = ready
+        .split_whitespace()
+        .last()
+        .expect("game prints launch address");
+    assert!(url.starts_with("http://127.0.0.1:") && !url.contains(":7878/"));
+    let agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .timeout_global(Some(Duration::from_secs(5)))
+        .build()
+        .new_agent();
+    let page = agent.get(url).call()?.body_mut().read_to_string()?;
+    assert!(page.contains("双湾复苏"));
+    let status = agent
+        .get(format!("{url}api/session"))
+        .call()?
+        .body_mut()
+        .read_to_string()?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&status)?["state"]["world"]["revision"],
+        0
+    );
+    assert!(portable.join("saves/bay-1.db").is_file());
+    assert!(!scratch.0.join("saves").exists());
+    Ok(())
+}
+
+#[test]
 fn workshop_provenance_and_production_have_distinct_committed_stages() -> Result<()> {
     use ShopAction::*;
     let save = Save::new();

@@ -11,6 +11,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::ErrorKind,
+    net::TcpListener,
     path::{Path, PathBuf},
 };
 use tiny_http::{Header, Method, Request, Response, Server};
@@ -32,14 +34,35 @@ const WORKSHOP_STYLE: &str = include_str!("../web/workshop.css");
 const WORKSHOP_SCRIPT: &str = include_str!("../web/workshop.js");
 
 pub fn serve(directory: &Path, port: u16) -> Result<()> {
-    let server = Server::http(("127.0.0.1", port)).map_err(|e| anyhow!("{e}"))?;
+    run(directory, listen(port, false)?, |_| {})
+}
+
+pub fn launch(directory: &Path, ready: impl FnOnce(&str)) -> Result<()> {
+    run(directory, listen(7878, true)?, ready)
+}
+
+fn listen(port: u16, fallback: bool) -> Result<TcpListener> {
+    match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(listener) => Ok(listener),
+        Err(error) if fallback && error.kind() == ErrorKind::AddrInUse => {
+            TcpListener::bind(("127.0.0.1", 0)).context("无法选择空闲的本机端口")
+        }
+        Err(error) => Err(error).with_context(|| format!("无法监听本机端口 {port}")),
+    }
+}
+
+fn run(directory: &Path, listener: TcpListener, ready: impl FnOnce(&str)) -> Result<()> {
+    let address = listener.local_addr()?.to_string();
+    let server = Server::from_listener(listener, None).map_err(|e| anyhow!("{e}"))?;
     let mut session = Session::open(directory, Chapter::Bay)?;
     let mut body = Session::open(directory, Chapter::Body)?;
     let mut commons = Session::open(directory, Chapter::Commons)?;
     let mut workshop = Session::open(directory, Chapter::Workshop)?;
-    let address = format!("127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
-    println!("无尽演化 · 打开 http://{address}/");
+    let url = format!("http://{address}/");
+    println!("无尽演化 · 打开 {url}");
     println!("存档目录 {}", directory.display());
+    println!("游玩时请保持此窗口开启。");
+    ready(&url);
     for mut request in server.incoming_requests() {
         let selected = if request.url().starts_with("/api/workshop/") {
             &mut workshop

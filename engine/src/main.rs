@@ -7,6 +7,7 @@ use endless_evolution::{
 use serde_json::{Value, json};
 use std::{env, path::Path, time::Duration};
 mod lab;
+mod launcher;
 mod play;
 
 const USAGE: &str = "endless-evolution <save.db> init [ecology|regions [SEED]] | query | step | replay | propose fixed | propose live MODEL | propose recorded TAPE | audit REQUEST | tape REQUEST | event REV | candidate ID | admit ID --authorize";
@@ -75,6 +76,21 @@ fn run(args: &[String]) -> Result<Value> {
 }
 fn main() -> std::process::ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if args.is_empty() {
+        return match launcher::start() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                launcher::report_failure(&error);
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    if matches!(args.as_slice(), [option] if option == "--help" || option == "-h") {
+        println!(
+            "endless-evolution               双击启动游戏\nendless-evolution play [SAVE_DIR] [PORT]\n{USAGE}"
+        );
+        return std::process::ExitCode::SUCCESS;
+    }
     if args.first().is_some_and(|a| a == "play") {
         let result = (|| -> Result<()> {
             ensure!(args.len() <= 3, "endless-evolution play [SAVE_DIR] [PORT]");

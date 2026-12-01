@@ -20,6 +20,7 @@ fn main() {
         "build.rs",
         "src/lib.rs",
         "src/main.rs",
+        "src/launcher.rs",
         "src/world.rs",
         "src/ecology.rs",
         "src/regions.rs",
