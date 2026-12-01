@@ -1,3 +1,4 @@
+use crate::challenge::{self, Action, Challenge};
 use crate::ecology::{self, Ecology};
 use crate::gateway::{self, Provider, Registered, Tape};
 use crate::regions::{self, RegionalWorld};
@@ -36,6 +37,10 @@ impl Store {
 
     pub fn create_regions(path: &Path, seed: u64) -> Result<Self> {
         Self::initialize(path, State::Regions(RegionalWorld::genesis(seed)))
+    }
+
+    pub fn create_challenge(path: &Path) -> Result<Self> {
+        Self::initialize(path, State::Challenge(Challenge::genesis()))
     }
 
     fn initialize(path: &Path, origin: State) -> Result<Self> {
@@ -80,6 +85,7 @@ impl Store {
             (2, State::Regions(w)) => {
                 State::Regions(RegionalWorld::genesis(u64::try_from(w.seed)?))
             }
+            (2, State::Challenge(_)) => State::Challenge(Challenge::genesis()),
             _ => bail!("unsupported save version"),
         };
         if version == 2 {
@@ -252,6 +258,21 @@ impl Store {
         Ok(next)
     }
 
+    pub fn play_turn(&mut self, expected: &str, action: Action) -> Result<State> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before = read_head(&tx)?;
+        ensure!(before.digest() == expected, "E_STALE_TURN");
+        let State::Challenge(challenge) = &before else {
+            bail!("E_CHALLENGE_REQUIRED")
+        };
+        let (_, turn) = challenge.simulate(action, None)?;
+        let after = commit(&tx, &before, &Delta::Challenge { turn })?;
+        tx.commit()?;
+        Ok(after)
+    }
+
     pub fn admit(&mut self, id: &str, player_authorized: bool) -> Result<u64> {
         ensure!(player_authorized, "E_AUTHORIZATION");
         let tx = self
@@ -341,6 +362,10 @@ fn decode_state(text: &str, rules: &str) -> Result<State> {
         Ok(State::Ecology(serde_json::from_str(text)?))
     } else if rules == hash(regions::RULES) {
         Ok(State::Regions(serde_json::from_str(text)?))
+    } else if rules == hash(challenge::rules()) {
+        let game: Challenge = serde_json::from_str(text)?;
+        game.validate()?;
+        Ok(State::Challenge(game))
     } else {
         bail!("rules mismatch")
     }

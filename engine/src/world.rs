@@ -66,7 +66,7 @@ impl Snapshot {
     pub fn apply(&self, d: &Delta) -> Result<Self> {
         let mut next = self.clone();
         let (amount, destination) = match d {
-            Delta::Ecology { .. } | Delta::Regions { .. } => {
+            Delta::Ecology { .. } | Delta::Regions { .. } | Delta::Challenge { .. } => {
                 anyhow::bail!("delta does not match pool rules")
             }
             Delta::Uptake { amount } => (*amount, &mut next.biomass),
@@ -111,6 +111,9 @@ impl Snapshot {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Delta {
+    Challenge {
+        turn: crate::challenge::Turn,
+    },
     Regions {
         tick: crate::regions::Tick,
     },
@@ -135,6 +138,7 @@ pub enum Delta {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum State {
+    Challenge(crate::challenge::Challenge),
     Pool(Snapshot),
     Ecology(crate::ecology::Ecology),
     Regions(crate::regions::RegionalWorld),
@@ -146,6 +150,7 @@ impl State {
             Self::Pool(w) => w.revision,
             Self::Ecology(w) => w.revision,
             Self::Regions(w) => w.revision,
+            Self::Challenge(w) => w.world.revision,
         }
     }
 
@@ -154,6 +159,7 @@ impl State {
             Self::Pool(_) => RULES,
             Self::Ecology(_) => crate::ecology::RULES,
             Self::Regions(_) => crate::regions::RULES,
+            Self::Challenge(_) => crate::challenge::rules(),
         }
     }
 
@@ -162,6 +168,7 @@ impl State {
             Self::Pool(w) => w.digest(),
             Self::Ecology(w) => hash(serde_json::to_vec(&(hash(self.rules()), w)).unwrap()),
             Self::Regions(w) => hash(serde_json::to_vec(&(hash(self.rules()), w)).unwrap()),
+            Self::Challenge(w) => hash(serde_json::to_vec(&(hash(self.rules()), w)).unwrap()),
         }
     }
 
@@ -177,6 +184,7 @@ impl State {
             Self::Pool(w) => Ok(w.tick()),
             Self::Ecology(w) => Ok(Delta::Ecology { tick: w.plan()? }),
             Self::Regions(w) => Ok(Delta::Regions { tick: w.plan()? }),
+            Self::Challenge(_) => anyhow::bail!("E_CHALLENGE_CHOICE_REQUIRED"),
         }
     }
 
@@ -184,6 +192,9 @@ impl State {
         match (self, delta) {
             (Self::Ecology(w), Delta::Ecology { tick }) => Ok(Self::Ecology(w.apply(tick)?)),
             (Self::Regions(w), Delta::Regions { tick }) => Ok(Self::Regions(w.apply(tick)?)),
+            (Self::Challenge(w), Delta::Challenge { turn }) => Ok(Self::Challenge(
+                w.simulate(turn.choice, Some(&turn.tick))?.0,
+            )),
             (Self::Pool(w), _) => Ok(Self::Pool(w.apply(delta)?)),
             _ => anyhow::bail!("delta does not match world rules"),
         }

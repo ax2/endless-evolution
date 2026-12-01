@@ -1,5 +1,6 @@
 use anyhow::{Result, bail};
 use endless_evolution::{
+    challenge::Action,
     ecology::Ecology,
     gateway::{self, Fixed, Ollama, Provider, Recording, Tape},
     regions::{Region, RegionId, RegionalWorld},
@@ -17,6 +18,80 @@ use std::{
 };
 
 struct Save(PathBuf);
+
+#[test]
+fn playable_challenge_has_distinct_natural_and_intervention_endings() -> Result<()> {
+    for (action, outcome, east_stock) in
+        [(Action::Observe, "lost", 2), (Action::CloseLink, "won", 12)]
+    {
+        let save = Save::new();
+        let mut store = Store::create_challenge(&save.db())?;
+        let genesis = store.current()?;
+        let after_one = store.play_turn(&genesis.digest(), Action::Observe)?;
+        assert!(
+            store
+                .play_turn(&genesis.digest(), Action::CloseLink)
+                .is_err()
+        );
+        let State::Challenge(before) = &after_one else {
+            panic!("expected challenge")
+        };
+        let (_, natural) = before.preview(Action::Observe)?;
+        let (_, redirected) = before.preview(Action::CloseLink)?;
+        assert!(natural.tick.migration.is_some());
+        assert!(redirected.tick.migration.is_none());
+        assert_eq!(store.current()?, after_one);
+        assert!(store.event(2).is_err());
+
+        let checkpoint = store.play_turn(&after_one.digest(), action)?;
+        drop(store);
+        let mut loaded = Store::open(&save.db(), true)?;
+        assert_eq!(loaded.recover()?, checkpoint);
+        for _ in 2..4 {
+            let hash = loaded.current()?.digest();
+            loaded.play_turn(&hash, Action::Observe)?;
+        }
+        let final_state = loaded.recover()?;
+        let State::Challenge(game) = &final_state else {
+            panic!("expected challenge")
+        };
+        assert_eq!(game.outcome(), outcome);
+        assert_eq!(game.world.regions[&RegionId::East].substrate, east_stock);
+        assert!(
+            loaded
+                .play_turn(&final_state.digest(), Action::Observe)
+                .is_err()
+        );
+        assert_eq!(loaded.current()?, final_state);
+    }
+    Ok(())
+}
+
+#[test]
+fn challenge_enforces_intervention_budget_and_records_shield_rules() -> Result<()> {
+    let save = Save::new();
+    let mut store = Store::create_challenge(&save.db())?;
+    for action in [Action::Observe, Action::CloseLink, Action::ShieldWest] {
+        let current = store.current()?;
+        store.play_turn(&current.digest(), action)?;
+    }
+    let shielded = store.event(3)?;
+    assert_eq!(
+        shielded["delta"]["turn"]["tick"]["regions"][0]["uptake_penalty"],
+        0
+    );
+    let current = store.current()?;
+    assert_eq!(
+        store
+            .play_turn(&current.digest(), Action::ShieldEast)
+            .unwrap_err()
+            .to_string(),
+        "E_NO_CREDITS"
+    );
+    assert_eq!(store.recover()?, current);
+    assert!(store.event(4).is_err());
+    Ok(())
+}
 
 fn material(region: &Region) -> u128 {
     region.substrate

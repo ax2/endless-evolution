@@ -13,6 +13,12 @@ const WORK: u128 = 12;
 const HEAT_THRESHOLD: u128 = 4;
 const ORDER: [RegionId; 2] = [RegionId::West, RegionId::East];
 
+#[derive(Default)]
+pub(crate) struct Controls {
+    pub shield: Option<RegionId>,
+    pub close_link: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RegionId {
@@ -91,7 +97,7 @@ impl RegionalWorld {
         }
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         ensure!(self.seed <= u64::MAX.into(), "invalid seed");
         ensure!(
             ORDER.iter().all(|id| self.regions.contains_key(id)),
@@ -161,14 +167,18 @@ impl RegionalWorld {
     }
 
     pub(crate) fn plan(&self) -> Result<Tick> {
-        Ok(self.resolve(None)?.1)
+        Ok(self.resolve(None, &Controls::default())?.1)
     }
 
     pub(crate) fn apply(&self, tick: &Tick) -> Result<Self> {
-        Ok(self.resolve(Some(tick))?.0)
+        Ok(self.resolve(Some(tick), &Controls::default())?.0)
     }
 
-    fn resolve(&self, recorded: Option<&Tick>) -> Result<(Self, Tick)> {
+    pub(crate) fn resolve(
+        &self,
+        recorded: Option<&Tick>,
+        controls: &Controls,
+    ) -> Result<(Self, Tick)> {
         self.validate()?;
         if let Some(tick) = recorded {
             ensure!(
@@ -182,7 +192,8 @@ impl RegionalWorld {
         let mut regions = Vec::with_capacity(ORDER.len());
         for (index, id) in ORDER.into_iter().enumerate() {
             let region = next.regions.get_mut(&id).unwrap();
-            let uptake_penalty = u8::from(region.heat >= HEAT_THRESHOLD);
+            let uptake_penalty =
+                u8::from(region.heat >= HEAT_THRESHOLD && controls.shield != Some(id));
             let assimilations = ecology::assimilation_plan(
                 &region.cells,
                 region.usable_work,
@@ -246,7 +257,11 @@ impl RegionalWorld {
                 births,
             });
         }
-        let migration = self.migration(&next);
+        let migration = if controls.close_link {
+            None
+        } else {
+            self.migration(&next)
+        };
         if let Some(tick) = recorded {
             ensure!(tick.migration == migration, "invalid regional migration");
         }

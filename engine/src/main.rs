@@ -6,6 +6,7 @@ use endless_evolution::{
 };
 use serde_json::{Value, json};
 use std::{env, path::Path, time::Duration};
+mod play;
 
 const USAGE: &str = "endless-evolution <save.db> init [ecology|regions [SEED]] | query | step | replay | propose fixed | propose live MODEL | propose recorded TAPE | audit REQUEST | tape REQUEST | event REV | candidate ID | admit ID --authorize";
 fn view(state: State) -> Value {
@@ -16,6 +17,7 @@ fn view(state: State) -> Value {
         }
         State::Ecology(w) => json!({"state":w,"hash":hash,"profile":"ecology.v1"}),
         State::Regions(w) => json!({"state":w,"hash":hash,"profile":"regions.v1"}),
+        State::Challenge(w) => json!({"state":w,"hash":hash,"profile":"challenge.v1"}),
     }
 }
 fn run(args: &[String]) -> Result<Value> {
@@ -68,7 +70,23 @@ fn run(args: &[String]) -> Result<Value> {
     }
 }
 fn main() -> std::process::ExitCode {
-    match run(&env::args().skip(1).collect::<Vec<_>>()) {
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|a| a == "play") {
+        let result = (|| -> Result<()> {
+            ensure!(args.len() <= 3, "endless-evolution play [SAVE_DIR] [PORT]");
+            let directory = args.get(1).map(String::as_str).unwrap_or("saves");
+            let port = args.get(2).map(|p| p.parse()).transpose()?.unwrap_or(7878);
+            play::serve(Path::new(directory), port)
+        })();
+        return match result {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e:#}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    match run(&args) {
         Ok(v) => {
             println!("{}", serde_json::to_string_pretty(&v).unwrap());
             if v.get("error").is_some() {

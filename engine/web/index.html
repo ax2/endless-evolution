@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>无尽演化 · 双湾复苏</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="brand"><span class="mark" aria-hidden="true">◉</span><span>无尽演化<small>ENDLESS EVOLUTION</small></span></div>
+    <button id="new" class="quiet" type="button">新开一局</button>
+  </header>
+  <main>
+    <section class="intro">
+      <div><h1>双湾复苏</h1><p>让两个栖地建立种群，并为东湾留出继续生长的底物。</p></div>
+      <div class="clock" aria-label="本局进度">
+        <div><span>回合</span><strong id="turn">—</strong></div>
+        <div><span>干预额度</span><strong id="credits">—</strong></div>
+      </div>
+    </section>
+    <div id="error" class="error" role="alert" hidden></div>
+    <div class="play-grid">
+      <section class="habitat" aria-labelledby="habitat-title">
+        <div class="section-head"><h2 id="habitat-title">生态观测</h2><p><i class="signal"></i> 细胞位置示意</p></div>
+        <div class="map">
+          <canvas id="habitats" aria-hidden="true"></canvas>
+          <div class="region-controls" aria-label="检查区域">
+            <button class="region" id="west" type="button" data-region="west" aria-pressed="true"><span>西湾</span><strong id="west-count">—</strong></button>
+            <button class="region" id="east" type="button" data-region="east" aria-pressed="false"><span>东湾</span><strong id="east-count">—</strong></button>
+          </div>
+          <p id="corridor" class="corridor">迁移通道</p>
+        </div>
+        <div class="inspector">
+          <div class="section-head"><h3 id="region-name">西湾</h3><span id="region-status"></span></div>
+          <dl id="inventory" class="inventory"></dl>
+          <details><summary>检查细胞</summary><ul id="cells"></ul></details>
+        </div>
+      </section>
+      <aside class="mission" aria-labelledby="mission-title">
+        <div class="section-head"><h2 id="mission-title">恢复目标</h2><span id="outcome">进行中</span></div>
+        <ul id="goals" class="goals"></ul>
+        <fieldset id="choices" disabled>
+          <legend>下一回合</legend>
+          <label><input type="radio" name="action" value="observe" checked><span>保持观察<small>按当前条件自然演化</small></span><b>免费</b></label>
+          <label><input type="radio" name="action" value="close_link"><span>暂时关闭通道<small>暂停本回合迁移</small></span><b>1 点</b></label>
+          <label><input type="radio" name="action" value="shield_west"><span>为西湾隔热<small>免除本回合的热量吸收限制</small></span><b>1 点</b></label>
+          <label><input type="radio" name="action" value="shield_east"><span>为东湾隔热<small>免除本回合的热量吸收限制</small></span><b>1 点</b></label>
+        </fieldset>
+        <section class="preview" aria-labelledby="preview-title">
+          <div class="section-head"><h3 id="preview-title">下一回合对照</h3><span>提交前预览</span></div>
+          <div id="forecast" aria-live="polite">等待观测。</div>
+        </section>
+        <button id="advance" class="primary" type="button" disabled>确认并推进</button>
+        <p id="hint" class="hint" aria-live="polite"></p>
+      </aside>
+    </div>
+    <section class="history" aria-labelledby="history-title">
+      <div class="section-head"><h2 id="history-title">演化年鉴</h2><button id="verify" class="quiet" type="button">验证回放</button></div>
+      <p id="verification" role="status"></p>
+      <div id="history"><p>推进回合后，出生、迁移和干预会记录在这里。</p></div>
+    </section>
+  </main>
+  <dialog id="restart"><h2>新开一局？</h2><p>现有进度会保留在独立存档中。</p><div><button id="cancel-restart" type="button" class="quiet" autofocus>取消</button><button id="confirm-restart" type="button" class="primary">开始新一局</button></div></dialog>
+</body>
+</html>
