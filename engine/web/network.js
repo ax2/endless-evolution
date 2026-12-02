@@ -3,8 +3,15 @@
 const routeNetwork = (() => {
   const canvas = document.getElementById("route-network");
   const context = canvas.getContext("2d");
-  const color = { migration: "#8ddec2", freight: "#f8c785", signal: "#aab6ff", relief: "#eca6a9" };
+  const color = { migration: "#8ddec2", freight: "#f8c785", signal: "#aab6ff", relief: "#eca6a9", ore: "#81d8f5" };
   const nodeColor = ["#8ddec2", "#aab6ff"];
+
+  function freightLeg(job) {
+    if (!job.leg) return null;
+    return {from: job.route[job.cursor],
+      to: job.route[job.cursor + (job.phase === "request" ? 1 : -1)],
+      cargo: job.phase === "cargo", ...job.leg};
+  }
 
   function render(state, selection, nameOf) {
     if (!context) return;
@@ -41,12 +48,17 @@ const routeNetwork = (() => {
     context.fillStyle = nodeColor[0];
     context.fillText("初星系", 18, 27);
 
+    const trips = [
+      ...state.in_transit.map((trip) => [trip, "migration"]),
+      ...(state.traffic ?? []).map((trip) => [trip, trip.petition ? "relief" : trip.units ? "freight" : "signal"]),
+      ...(state.logistics?.shipments ?? []).map(freightLeg).filter(Boolean).map((leg) => [leg, "ore"]),
+    ];
     for (let i = 1; i < planets.length; i++) {
       const p = planets[i];
       const {x, y} = positions[i];
       const origin = positions[p.route_from];
-      const active = [...state.in_transit, ...(state.traffic ?? [])].some(
-        (trip) => Math.min(trip.from, trip.to) === p.route_from && Math.max(trip.from, trip.to) === i);
+      const active = trips.some(
+        ([trip]) => Math.min(trip.from, trip.to) === p.route_from && Math.max(trip.from, trip.to) === i);
       context.setLineDash(active ? [] : [5, 5]);
       context.lineWidth = 1.3;
       context.strokeStyle = active ? "#668795" : "#3a4c65";
@@ -58,19 +70,21 @@ const routeNetwork = (() => {
       context.fillText(p.distance + " 步", (x + origin.x) / 2 - 14, (y + origin.y) / 2 - 7);
     }
     context.setLineDash([]);
-    const trips = [
-      ...state.in_transit.map((trip) => [trip, "migration"]),
-      ...(state.traffic ?? []).map((trip) => [trip, trip.petition ? "relief" : trip.units ? "freight" : "signal"]),
-    ];
     for (const [trip, kind] of trips) {
       const from = positions[trip.from];
       const to = positions[trip.to];
       const distance = planets[Math.max(trip.from, trip.to)].distance;
-      const duration = kind === "migration" || trip.units ? distance : Math.ceil(distance / 2);
+      const duration = kind === "ore" ? trip.arrives - trip.departed
+        : kind === "migration" || trip.units ? distance : Math.ceil(distance / 2);
       const travel = Math.max(0, Math.min(1, 1 - (trip.arrives - state.tick) / duration));
       const x = from.x + (to.x - from.x) * travel;
-      const y = from.y + (to.y - from.y) * travel + (trip.from < trip.to ? -4 : 4);
-      if (kind === "relief") {
+      const side = (trip.from < trip.to ? -1 : 1) * (kind === "ore" ? 10 : 4);
+      const y = from.y + (to.y - from.y) * travel + side;
+      if (kind === "ore") {
+        context.strokeStyle = context.fillStyle = color.ore;
+        if (trip.cargo) context.fillRect(x - 4, y - 4, 8, 8);
+        else context.strokeRect(x - 3, y - 3, 6, 6);
+      } else if (kind === "relief") {
         context.beginPath();
         context.moveTo(x, y - 6);
         context.lineTo(x + 6, y);
@@ -107,5 +121,5 @@ const routeNetwork = (() => {
     context.fill();
   }
 
-  return { render };
+  return { render, freightLeg };
 })();

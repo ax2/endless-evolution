@@ -2,6 +2,7 @@
 use crate::{
     ecology,
     gateway::{self, Tape},
+    logistics::{FreightPhase, Logistics},
     planetary::{self, Policy, Season, Surface, Transfer},
     recovery::{Recovery, RecoverySource, RecoveryStage},
     relief::{self, Council, Petition, ReliefDecision},
@@ -18,6 +19,8 @@ pub const RELIEF_RULES: &str =
     "evolution.v4;industry=v3;delayed-relief;local-reserve-decision;emergency-dock";
 pub const RECOVERY_RULES: &str =
     "evolution.v5;relief=v4;industrial-recovery;reserved-material;staged-inspection";
+pub const LOGISTICS_RULES: &str =
+    "evolution.v6;recovery=v5;local-ore-procurement;multi-leg-custody;paid-station-handoffs";
 const SITE_LIMIT: usize = 20;
 const BACKGROUND: u16 = 80 * (SITE_LIMIT as u16 - 3);
 const SURFACE_MATERIAL: u16 = 60;
@@ -158,6 +161,8 @@ pub struct World {
     pending: Option<Pending>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traffic: Option<Vec<Transfer>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logistics: Option<Logistics>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -293,6 +298,51 @@ impl Proposal {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Effect {
+    LogisticsIntroduced,
+    OreRequested {
+        shipment: u64,
+        route: Vec<u8>,
+    },
+    LogisticsDeparted {
+        shipment: u64,
+        from: u8,
+        to: u8,
+        phase: FreightPhase,
+        arrives: u64,
+        work: u16,
+    },
+    LogisticsArrived {
+        shipment: u64,
+        from: u8,
+        to: u8,
+        phase: FreightPhase,
+    },
+    OrePacked {
+        shipment: u64,
+        supplier: u8,
+        buyer: u8,
+        units: u16,
+        stock_before: u16,
+        work: u16,
+    },
+    OreUnavailable {
+        shipment: u64,
+        supplier: u8,
+        buyer: u8,
+    },
+    OreDelivered {
+        shipment: u64,
+        buyer: u8,
+        supplier: u8,
+        units: u16,
+        hops: u8,
+        cross_galaxy: bool,
+    },
+    OreRequestClosed {
+        shipment: u64,
+        buyer: u8,
+        supplier: u8,
+    },
     RecoveryIntroduced,
     RecoveryStarted {
         planet: u8,
@@ -458,6 +508,8 @@ pub struct Turn {
     enable_relief: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     enable_recovery: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    enable_logistics: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -473,6 +525,7 @@ enum Migration {
     Maintenance,
     Relief,
     Recovery,
+    Logistics,
 }
 
 impl World {
@@ -521,6 +574,7 @@ impl World {
             in_transit: Vec::new(),
             pending: None,
             traffic: None,
+            logistics: None,
         }
     }
 
@@ -536,7 +590,9 @@ impl World {
     }
 
     pub fn rules(&self) -> &'static str {
-        if self.planets.first().is_some_and(|p| p.recovery.is_some()) {
+        if self.logistics.is_some() {
+            LOGISTICS_RULES
+        } else if self.planets.first().is_some_and(|p| p.recovery.is_some()) {
             RECOVERY_RULES
         } else if self.planets.first().is_some_and(|p| p.council.is_some()) {
             RELIEF_RULES
@@ -678,6 +734,11 @@ impl World {
                 .flatten()
                 .map(|trip| u64::from(trip.units))
                 .sum::<u64>();
+        if let Some(logistics) = &self.logistics {
+            let (held, in_transit) = logistics.material();
+            ledger.surface_and_life += held;
+            ledger.in_transit += in_transit;
+        }
         ledger
     }
 
@@ -706,9 +767,13 @@ impl World {
         for (index, p) in self.planets.iter().enumerate() {
             ensure!(
                 p.maintenance.is_some()
-                    == matches!(rules, INDUSTRY_RULES | RELIEF_RULES | RECOVERY_RULES)
-                    && p.council.is_some() == matches!(rules, RELIEF_RULES | RECOVERY_RULES)
-                    && p.recovery.is_some() == (rules == RECOVERY_RULES)
+                    == matches!(
+                        rules,
+                        INDUSTRY_RULES | RELIEF_RULES | RECOVERY_RULES | LOGISTICS_RULES
+                    )
+                    && p.council.is_some()
+                        == matches!(rules, RELIEF_RULES | RECOVERY_RULES | LOGISTICS_RULES)
+                    && p.recovery.is_some() == matches!(rules, RECOVERY_RULES | LOGISTICS_RULES)
                     && p.maintenance
                         .as_ref()
                         .is_none_or(|m| self.traffic.is_some() && m.wear <= Planet::WEAR_LIMIT),
@@ -784,7 +849,7 @@ impl World {
         ensure!(bodies.is_disjoint(&ids), "entity id collision");
         if let Some(traffic) = &self.traffic {
             planetary::validate_transit(traffic, &self.planets, self.tick)?;
-            if matches!(rules, RELIEF_RULES | RECOVERY_RULES) {
+            if matches!(rules, RELIEF_RULES | RECOVERY_RULES | LOGISTICS_RULES) {
                 relief::validate(traffic, &self.planets, self.tick)?;
             } else {
                 ensure!(
@@ -792,6 +857,9 @@ impl World {
                     "relief before charter"
                 );
             }
+        }
+        if let Some(logistics) = &self.logistics {
+            logistics.validate(&self.planets, self.tick)?;
         }
         let ledger = self.ledger();
         ensure!(
@@ -818,6 +886,7 @@ impl World {
             (SURFACE_RULES, RuleUpgrade::Industry | RuleUpgrade::Latest) => Migration::Maintenance,
             (INDUSTRY_RULES, RuleUpgrade::Latest) => Migration::Relief,
             (RELIEF_RULES, RuleUpgrade::Latest) => Migration::Recovery,
+            (RECOVERY_RULES, RuleUpgrade::Latest) => Migration::Logistics,
             _ => Migration::None,
         };
         Ok(self.simulate(proposal, migration)?.1)
@@ -828,11 +897,13 @@ impl World {
             turn.enable_maintenance,
             turn.enable_relief,
             turn.enable_recovery,
+            turn.enable_logistics,
         ) {
-            (false, false, false) => Migration::None,
-            (true, false, false) => Migration::Maintenance,
-            (false, true, false) => Migration::Relief,
-            (false, false, true) => Migration::Recovery,
+            (false, false, false, false) => Migration::None,
+            (true, false, false, false) => Migration::Maintenance,
+            (false, true, false, false) => Migration::Relief,
+            (false, false, true, false) => Migration::Recovery,
+            (false, false, false, true) => Migration::Logistics,
             _ => anyhow::bail!("conflicting evolution migrations"),
         };
         let (next, verified) = self.simulate(turn.proposal.clone(), migration)?;
@@ -876,6 +947,14 @@ impl World {
                 planet.recovery = Some(Recovery::default());
             }
             effects.push(Effect::RecoveryIntroduced);
+        }
+        if matches!(migration, Migration::Logistics) {
+            ensure!(
+                self.rules() == RECOVERY_RULES,
+                "invalid logistics transition"
+            );
+            next.logistics = Some(Logistics::new(next.planets.len()));
+            effects.push(Effect::LogisticsIntroduced);
         }
         if next.pending.as_ref().is_some_and(|p| p.expires < t) {
             let expired = next.pending.take().unwrap();
@@ -1020,6 +1099,9 @@ impl World {
             }
             planetary::dispatch(traffic, &mut next.planets, t, &mut next.heat, &mut effects);
         }
+        if let Some(logistics) = &mut next.logistics {
+            logistics.step(&mut next.planets, t, &mut next.heat, &mut effects);
+        }
         next.validate()?;
         Ok((
             next,
@@ -1029,6 +1111,7 @@ impl World {
                 enable_maintenance: matches!(migration, Migration::Maintenance),
                 enable_relief: matches!(migration, Migration::Relief),
                 enable_recovery: matches!(migration, Migration::Recovery),
+                enable_logistics: matches!(migration, Migration::Logistics),
             },
         ))
     }
@@ -1095,6 +1178,9 @@ impl World {
             recovery,
             ..Planet::default()
         });
+        if let Some(logistics) = &mut self.logistics {
+            logistics.add_station();
+        }
         effects.push(Effect::Survey {
             from: index as u8,
             to,

@@ -84,6 +84,7 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
     assert!(page.contains("route-network") && page.contains("潮源纪"));
     assert!(page.contains("聚落互助"));
     assert!(page.contains("工业复产"));
+    assert!(page.contains("星际原料转运"));
     let read = |route: &str| -> Result<Value> {
         let raw = agent
             .get(format!("{url}{route}"))
@@ -143,13 +144,14 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
     std::thread::sleep(Duration::from_millis(2100));
     assert!(clock()? > before);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while read("api/novel")?["setting"]["rules"] != "evolution.v5" {
+    while read("api/novel")?["setting"]["rules"] != "evolution.v6" {
         assert!(
             std::time::Instant::now() < deadline,
-            "recovery migration did not commit"
+            "logistics migration did not commit"
         );
         std::thread::sleep(Duration::from_millis(100));
     }
+    assert_eq!(read("api/evolution")?["freight"]["received"], 0);
     assert!(portable.join("saves/biosphere.db").is_file());
     let bay = agent
         .get(format!("{url}bay"))
@@ -296,7 +298,7 @@ fn surface_model_trial_binds_environment_and_ancestry() -> Result<()> {
 #[test]
 fn biosphere_migrates_at_committed_ticks_and_replays_all_surface_rules() -> Result<()> {
     use endless_evolution::evolution::{
-        INDUSTRY_RULES, RECOVERY_RULES, RELIEF_RULES, SURFACE_RULES,
+        INDUSTRY_RULES, LOGISTICS_RULES, RECOVERY_RULES, RELIEF_RULES, SURFACE_RULES,
     };
     let save = Save::new();
     let path = save.db();
@@ -348,7 +350,7 @@ fn biosphere_migrates_at_committed_ticks_and_replays_all_surface_rules() -> Resu
     assert_eq!(store.event(1842)?["before"], before_recovery.digest());
     assert_eq!(store.evolution_frame(1842)?.unwrap(), recycled);
     for _ in 0..280 {
-        store.evolve_latest(None)?;
+        store.evolve(None)?;
     }
     let evidence = store.novel_evidence(1842, 2122)?;
     assert_eq!(evidence["counts"]["recovery_introduced"], 1);
@@ -358,6 +360,17 @@ fn biosphere_migrates_at_committed_ticks_and_replays_all_surface_rules() -> Resu
             .unwrap_or(0)
             > 0
     );
+    let before_logistics = store.current()?;
+    let migrated = store.evolve_latest(None)?;
+    assert_eq!(migrated.rules(), LOGISTICS_RULES);
+    assert_eq!(store.event(2123)?["before"], before_logistics.digest());
+    assert_eq!(store.evolution_frame(2123)?.unwrap(), migrated);
+    for _ in 0..420 {
+        store.evolve_latest(None)?;
+    }
+    let evidence = store.novel_evidence(2123, 2543)?;
+    assert_eq!(evidence["counts"]["logistics_introduced"], 1);
+    assert!(evidence["counts"]["ore_delivered"].as_u64().unwrap_or(0) > 0);
     drop(store);
     let mut store = Store::open(&path, true)?;
     assert_eq!(store.recover()?.digest(), store.current()?.digest());

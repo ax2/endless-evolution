@@ -528,7 +528,8 @@ impl Store {
                                 "relief":p.council.as_ref().map(|c|json!({"waiting":c.pending,
                                     "repair_stock":c.material(),"received":c.received,"spent":c.spent})),
                                 "recovery":p.recovery.as_ref().map(|r|json!({"batch":r.batch,
-                                    "parts_produced":r.produced,"launchpads_dismantled":r.dismantled}))})).collect::<Vec<_>>()});
+                                    "parts_produced":r.produced,"launchpads_dismantled":r.dismantled})),
+                                "ore_received":w.logistics.as_ref().map(|freight|freight.stations[id].received)})).collect::<Vec<_>>()});
                     }
                 }
                 let delta: Delta = serde_json::from_str(&raw)?;
@@ -967,6 +968,7 @@ fn decode_state(text: &str, rules: &str) -> Result<State> {
         evolution::INDUSTRY_RULES,
         evolution::RELIEF_RULES,
         evolution::RECOVERY_RULES,
+        evolution::LOGISTICS_RULES,
     ]
     .iter()
     .any(|known| rules == hash(known))
@@ -1024,6 +1026,7 @@ fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Resu
             | evolution::INDUSTRY_RULES
             | evolution::RELIEF_RULES
             | evolution::RECOVERY_RULES
+            | evolution::LOGISTICS_RULES
     ) {
         let Delta::Evolution { turn } = delta else {
             bail!("unexpected biosphere event")
@@ -1041,7 +1044,10 @@ fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Resu
         if new_milestone
             || (matches!(
                 after.rules(),
-                evolution::INDUSTRY_RULES | evolution::RELIEF_RULES | evolution::RECOVERY_RULES
+                evolution::INDUSTRY_RULES
+                    | evolution::RELIEF_RULES
+                    | evolution::RECOVERY_RULES
+                    | evolution::LOGISTICS_RULES
             ) && after.revision().is_multiple_of(256))
         {
             tx.execute(
@@ -1058,6 +1064,27 @@ fn milestone_key(effect: &evolution::Effect) -> Option<(u8, &'static str)> {
     use crate::recovery::RecoverySource;
     use evolution::Effect::*;
     Some(match effect {
+        LogisticsIntroduced => (0, "logistics_charter"),
+        OreRequested { route, .. } => (*route.first()?, "ore_requested"),
+        OrePacked { supplier, .. } => (*supplier, "ore_packed"),
+        LogisticsArrived {
+            to,
+            phase: crate::logistics::FreightPhase::Cargo,
+            ..
+        } => (*to, "ore_handoff"),
+        OreDelivered {
+            buyer,
+            cross_galaxy,
+            ..
+        } => (
+            *buyer,
+            if *cross_galaxy {
+                "intergalactic_ore_delivered"
+            } else {
+                "ore_delivered"
+            },
+        ),
+        OreRequestClosed { buyer, .. } => (*buyer, "ore_request_closed"),
         RecoveryIntroduced => (0, "recovery_charter"),
         RecoveryStarted { planet, source, .. } => (
             *planet,

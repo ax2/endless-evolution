@@ -56,10 +56,30 @@
     <div class="section-head"><h2 id="map-title">天体与航线</h2><p id="totals"></p></div>
     <figure class="network">
       <div class="network-scroll"><canvas id="route-network" width="900" height="212" role="img" aria-label="根据当前提交生成的航线拓扑图"></canvas></div>
-      <figcaption class="network-legend"><span>实线 有在途记录　虚线 暂无在途记录　布局为航线拓扑</span><span class="migration">● 迁徙</span><span class="freight">● 部件货运</span><span class="signal">● 信号</span><span class="relief-freight" id="relief-legend" hidden>◆ 协定补给　◇ 协定信号</span></figcaption>
+      <figcaption class="network-legend"><span>实线 有在途记录　虚线 暂无在途记录　布局为航线拓扑</span><span class="migration">● 迁徙</span><span class="freight">● 部件货运</span><span class="signal">● 信号</span><span class="relief-freight" id="relief-legend" hidden>◆ 协定补给　◇ 协定信号</span><span id="ore-legend" hidden>■ 原料运输　□ 原料申请与回执</span></figcaption>
     </figure>
     <div id="map" class="map"></div>
     <p id="flight" class="flight"></p>
+  </section>
+  <section id="freight-section" class="freight-section" aria-labelledby="freight-title" hidden>
+    <div class="section-head"><h2 id="freight-title">星际原料转运</h2><button type="button" id="freight-history">查看转运记录 ↓</button></div>
+    <ul id="freight-totals" class="relief-flow freight-totals" aria-label="已提交原料账本">
+      <li><span id="ore-travelling">0</span><small>在途原料</small></li>
+      <li><span id="ore-held">0</span><small>站内暂存</small></li>
+      <li><span id="ore-received">0</span><small>累计入库</small></li>
+      <li><span id="ore-cross-galaxy">0</span><small>其中跨星系</small></li>
+    </ul>
+    <div class="freight-table">
+      <table aria-label="进行中的原料运单">
+        <thead><tr><th scope="col">运单与申请路线</th><th scope="col">航段或保管站</th><th scope="col">货主</th></tr></thead>
+        <tbody id="freight-shipments"></tbody>
+      </table>
+      <p id="freight-empty" class="empty" hidden>目前没有未结原料运单。</p>
+    </div>
+    <details class="sources"><summary>交接与计量</summary>
+      <p>缺料聚落在已登记的中继站之间轮换寻源。供应站收到申请后才查看自己的底物和功。备料一次提取两份，至少留四份当地底物；等待 36 步仍无法备料时发回拒绝信号。</p>
+      <p>信号每段走半程，向上取整。货物每段走完整航程，抵达后由中继站暂存，最快下一步才能转发。风暴与设备停机暂停发货；买方仓库有空位时才能入库。</p>
+    </details>
   </section>
   <section id="relief-section" class="relief-section" aria-labelledby="relief-title" hidden>
     <div class="section-head"><h2 id="relief-title">聚落互助</h2><p id="relief-summary"></p></div>
@@ -137,7 +157,7 @@
       <div id="lineages"></div>
     </section>
     <section aria-labelledby="timeline-title">
-      <div class="section-head"><h2 id="timeline-title">演化记录</h2><select id="filter" aria-label="筛选演化记录"><option value="milestones">大事记</option><option value="site">当前天体</option><option value="traffic">星际交割</option><option value="relief">互助协定</option><option value="recovery">复产工序</option><option value="all">近期全部</option></select></div>
+      <div class="section-head"><h2 id="timeline-title">演化记录</h2><select id="filter" aria-label="筛选演化记录"><option value="milestones">大事记</option><option value="site">当前天体</option><option value="traffic">星际交割</option><option value="logistics">原料转运</option><option value="relief">互助协定</option><option value="recovery">复产工序</option><option value="all">近期全部</option></select></div>
       <p class="history-tools"><button type="button" id="genesis">查看创始时刻</button><span id="history-status" role="status"></span></p>
       <ol id="timeline" class="timeline"></ol>
     </section>

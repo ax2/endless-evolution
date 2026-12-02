@@ -8,6 +8,7 @@ pub mod contract;
 pub mod ecology;
 pub mod evolution;
 pub mod gateway;
+pub mod logistics;
 pub mod observatory;
 pub mod planetary;
 pub mod recovery;

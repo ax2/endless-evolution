@@ -37,6 +37,7 @@ fn main() {
         "src/play.rs",
         "src/novel.rs",
         "src/lab.rs",
+        "src/logistics.rs",
         "web/index.html",
         "web/style.css",
         "web/app.js",

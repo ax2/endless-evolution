@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 const BODY_LIMIT: usize = 3;
 pub(crate) const PART_LIMIT: u16 = 9;
+pub(crate) const ORE_LIMIT: u16 = 4;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -146,7 +147,7 @@ impl Surface {
                 s.founder > 0
                     && s.founder < next_id
                     && self.buds > 0
-                    && s.ore <= 4
+                    && s.ore <= ORE_LIMIT
                     && s.parts <= PART_LIMIT
                     && s.dock <= 2
                     && s.orders.len() <= 2 * sites
@@ -676,7 +677,7 @@ fn produce(
         effects.push(Effect::PartMade { planet: site, work });
     }
     if policy != Policy::Conserve
-        && s.ore < 4
+        && s.ore < ORE_LIMIT
         && s.parts + s.ore < PART_LIMIT
         && p.stock > 12
         && p.charge >= 3

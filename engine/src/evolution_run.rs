@@ -126,6 +126,7 @@ impl RunningWorld {
         Ok(
             json!({"scale":w.scale(),"state":w,"hash":w.digest(),"model":model,"paused":paused,
             "observatory":Observatory::from_world(&w),"ledger":w.ledger(),
+            "freight":w.logistics.as_ref().map(|l|l.summary()),
             "timeline":store.evolution_timeline(w.tick)?,"milestones":store.evolution_milestones(w.tick)?}),
         )
     }
@@ -138,6 +139,7 @@ impl RunningWorld {
         Ok(Some(
             json!({"scale":w.scale(),"state":w,"hash":w.digest(),"historical":true,
             "observatory":Observatory::from_world(&w),"ledger":w.ledger(),
+            "freight":w.logistics.as_ref().map(|l|l.summary()),
             "timeline":store.evolution_timeline(w.tick)?,"milestones":store.evolution_milestones(w.tick)?}),
         ))
     }

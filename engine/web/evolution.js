@@ -16,6 +16,7 @@ const reliefDecisions = {approve: "批准发货", protect_reserve: "本地库存
   storm: "风暴期间暂停发货", insufficient_work: "可用功不足"};
 const recoveryStages = {sorting: "分拣", remanufacturing: "再制", inspection: "检验"};
 const recoverySources = {launchpad: "拆解发射台", worn_parts: "再制磨损废件"};
+const freightPhases = {request: "寻源信号", cargo: "原料", refusal: "拒绝回执"};
 
 function element(tag, content, className) {
   const node = document.createElement(tag);
@@ -61,6 +62,11 @@ $("relief-history").onclick = () => {
 };
 $("recovery-history").onclick = () => {
   $("filter").value = "recovery";
+  if (view) renderTimeline(view);
+  $("filter").focus();
+};
+$("freight-history").onclick = () => {
+  $("filter").value = "logistics";
   if (view) renderTimeline(view);
   $("filter").focus();
 };
@@ -129,6 +135,44 @@ function renderSites(state) {
     }
   }
   out.replaceChildren(element("p", summary, "empty"), table);
+}
+
+function renderFreight(state, totals) {
+  $("freight-section").hidden = !totals;
+  $("ore-legend").hidden = !totals;
+  $("filter").querySelector('[value="logistics"]').hidden = !totals;
+  if (!totals) {
+    if ($("filter").value === "logistics") $("filter").value = "milestones";
+    return;
+  }
+  $("ore-travelling").textContent = totals.travelling;
+  $("ore-held").textContent = totals.held;
+  $("ore-received").textContent = totals.received;
+  $("ore-cross-galaxy").textContent = totals.cross_galaxy;
+  const shipments = state.logistics.shipments;
+  $("freight-empty").hidden = !!shipments.length;
+  const rows = shipments.map((job) => {
+    const row = element("tr");
+    const route = element("td", "原料 #" + job.id);
+    route.append(element("small", job.route.map(nameOf).join(" → ")));
+    const leg = routeNetwork.freightLeg(job);
+    const here = job.route[job.cursor];
+    const station = state.planets[here];
+    let waiting = freightPhases[job.phase] + "待发";
+    if (job.phase === "request" && job.cursor === job.route.length - 1) waiting = "等待供应站备料";
+    if (job.phase === "cargo") {
+      if (job.cursor === 0) waiting = station.surface.settlement.ore > 2 ? "仓库空间不足，终点暂存" : "已到站，等待入库";
+      else if (station.maintenance.wear >= 12) waiting = "设备停机，暂存";
+      else if (station.surface.season === "storm") waiting = "风暴期间暂存";
+      else waiting = "暂存，等待下一航段";
+    }
+    const position = leg
+      ? nameOf(leg.from) + " → " + nameOf(leg.to) + " · " + freightPhases[job.phase] + " · 第 " + leg.arrives + " 步到达"
+      : nameOf(here) + " · " + waiting;
+    row.append(route, element("td", position), element("td", job.phase === "cargo" ? nameOf(job.route[0]) : "尚无货物"));
+    return row;
+  });
+  $("freight-shipments").replaceChildren(...rows);
 }
 
 function renderRecovery(state) {
@@ -284,6 +328,17 @@ function freightLabel(transfer) {
 function describe(effect) {
   const place = nameOf(effect.planet);
   switch (effect.kind) {
+    case "logistics_introduced": return "启用多航段原料转运";
+    case "ore_requested": return "原料 #" + effect.shipment + " · 申请路线 " + effect.route.map(nameOf).join(" → ");
+    case "logistics_departed": return "原料 #" + effect.shipment + " · " + freightPhases[effect.phase] + "从"
+      + nameOf(effect.from) + "发往" + nameOf(effect.to) + " · 耗功 " + effect.work + " · 第 " + effect.arrives + " 步到达";
+    case "logistics_arrived": return "原料 #" + effect.shipment + " · " + freightPhases[effect.phase] + "到达" + nameOf(effect.to);
+    case "ore_packed": return "原料 #" + effect.shipment + " · " + nameOf(effect.supplier) + "备料 " + effect.units
+      + " 份，耗功 " + effect.work + " · 货主 " + nameOf(effect.buyer);
+    case "ore_unavailable": return "原料 #" + effect.shipment + " · " + nameOf(effect.supplier) + "未能备料，发回拒绝";
+    case "ore_request_closed": return "原料 #" + effect.shipment + " · " + nameOf(effect.buyer) + "收到拒绝，运单关闭";
+    case "ore_delivered": return "原料 #" + effect.shipment + " · " + nameOf(effect.buyer) + "入库 " + effect.units
+      + " 份 · " + effect.hops + " 段" + (effect.cross_galaxy ? " · 跨星系" : "");
     case "recovery_introduced": return "工坊开始预留废件，并登记分阶段复产";
     case "recovery_started": return place + " · " + recoverySources[effect.source] + " · 预留 " + effect.material + " 份材料，耗功 " + effect.work;
     case "recovery_progress": return place + " · " + recoverySources[effect.source] + " · 完成"
@@ -335,10 +390,11 @@ function renderTimeline(data) {
   const filter = $("filter").value;
   const events = filter === "milestones" ? data.milestones : data.timeline;
   const related = (effect) => [effect.planet, effect.from, effect.to, effect.transfer?.from, effect.transfer?.to,
-    effect.petition?.requester, effect.petition?.donor];
+    effect.petition?.requester, effect.petition?.donor, effect.buyer, effect.supplier, ...(effect.route ?? [])];
   const rows = events.filter(({effect}) => {
     if (filter === "site") return related(effect).includes(selected);
-    if (filter === "traffic") return ["transfer_sent", "transfer_arrived", "departure", "arrival"].includes(effect.kind);
+    if (filter === "traffic") return effect.shipment !== undefined || ["transfer_sent", "transfer_arrived", "departure", "arrival"].includes(effect.kind);
+    if (filter === "logistics") return effect.kind === "logistics_introduced" || effect.shipment !== undefined;
     if (filter === "relief") return effect.kind.startsWith("relief_") || !!effect.transfer?.petition;
     if (filter === "recovery") return effect.kind.startsWith("recovery_") || effect.kind === "launchpad_rebuilt";
     return true;
@@ -357,7 +413,7 @@ function renderTimeline(data) {
       continue;
     }
     const node = element("li");
-    const destination = effect.planet ?? effect.to ?? effect.transfer?.to;
+    const destination = effect.planet ?? effect.to ?? effect.transfer?.to ?? effect.buyer ?? effect.route?.[0];
     const message = element(destination === undefined ? "span" : "button", describe(effect));
     if (destination !== undefined) {
       message.type = "button";
@@ -398,6 +454,7 @@ function render(data, force = false) {
     $("totals").textContent = state.planets.length + " 处天体 · " + population + " 个活细胞 · " + settlements + " 座聚落";
     $("audit").textContent = "已提交 " + hash.slice(0, 12);
     renderSites(state);
+    renderFreight(state, data.freight);
     renderTimeline(data);
     void observatory.select(data, selected, nameOf(selected));
   }
