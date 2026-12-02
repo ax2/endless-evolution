@@ -12,13 +12,34 @@ const LOAD: u16 = 2;
 const SUBSTRATE_RESERVE: u16 = 4;
 const SUPPLY_WINDOW: u64 = 36;
 const COOLDOWN: u64 = 60;
+const RETURN_WAIT: u64 = 24;
+const EMERGENCY_WORK: u16 = 4;
+const DELIVERY_MARGIN: u64 = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FreightPhase {
     Request,
     Cargo,
+    Return,
     Refusal,
+}
+
+impl FreightPhase {
+    fn carries_ore(self) -> bool {
+        matches!(self, Self::Cargo | Self::Return)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldReason {
+    DeliveryExpired,
+    WarehouseFull,
+    StationOffline,
+    Storm,
+    InsufficientWork,
+    DepartureOccupied,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -26,6 +47,8 @@ pub enum FreightPhase {
 pub struct Leg {
     pub departed: u64,
     pub arrives: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub emergency: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -38,12 +61,14 @@ pub struct Shipment {
     pub opened: u64,
     pub docked: u64,
     pub leg: Option<Leg>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_due: Option<u64>,
 }
 
 impl Shipment {
     fn next_stop(&self) -> Option<usize> {
         match self.phase {
-            FreightPhase::Request => {
+            FreightPhase::Request | FreightPhase::Return => {
                 (self.cursor + 1 < self.route.len()).then_some(self.cursor + 1)
             }
             FreightPhase::Cargo | FreightPhase::Refusal => self.cursor.checked_sub(1),
@@ -52,9 +77,23 @@ impl Shipment {
 
     fn travel_time(&self, distance: u64) -> u64 {
         match self.phase {
-            FreightPhase::Cargo => distance,
+            FreightPhase::Cargo | FreightPhase::Return => distance,
             _ => distance.div_ceil(2),
         }
+    }
+
+    fn delivery_due(&self, planets: &[Planet], tick: u64) -> u64 {
+        let (ready, cursor) = self
+            .leg
+            .map_or((tick.max(self.docked + 1), self.cursor), |leg| {
+                (leg.arrives + 1, self.cursor - 1)
+            });
+        ready
+            + self.route[..=cursor]
+                .windows(2)
+                .map(|pair| road_length(planets, pair[0], pair[1]).unwrap() + 1)
+                .sum::<u64>()
+            + DELIVERY_MARGIN
     }
 }
 
@@ -66,6 +105,12 @@ pub struct Station {
     pub refused: u64,
     pub cross_galaxy: u64,
     retry_at: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub returned: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -75,6 +120,8 @@ pub struct Logistics {
     packed: u64,
     pub stations: Vec<Station>,
     pub shipments: Vec<Shipment>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub returns_enabled: bool,
 }
 
 #[derive(Serialize)]
@@ -83,6 +130,7 @@ pub struct Summary {
     pub travelling: u64,
     pub received: u64,
     pub cross_galaxy: u64,
+    pub returned: u64,
 }
 
 impl Logistics {
@@ -93,6 +141,7 @@ impl Logistics {
             travelling,
             received: self.stations.iter().map(|s| s.received).sum(),
             cross_galaxy: self.stations.iter().map(|s| s.cross_galaxy).sum(),
+            returned: self.stations.iter().map(|s| s.returned).sum(),
         }
     }
     pub(crate) fn new(sites: usize) -> Self {
@@ -101,6 +150,7 @@ impl Logistics {
             packed: 0,
             stations: vec![Station::default(); sites],
             shipments: vec![],
+            returns_enabled: false,
         }
     }
 
@@ -108,11 +158,20 @@ impl Logistics {
         self.stations.push(Station::default());
     }
 
+    pub(crate) fn enable_returns(&mut self, planets: &[Planet], tick: u64) {
+        self.returns_enabled = true;
+        for job in &mut self.shipments {
+            if job.phase == FreightPhase::Cargo {
+                job.delivery_due = Some(job.delivery_due(planets, tick));
+            }
+        }
+    }
+
     pub fn material(&self) -> (u64, u64) {
         let mut held = 0;
         let mut travelling = 0;
         for job in &self.shipments {
-            if job.phase == FreightPhase::Cargo {
+            if job.phase.carries_ore() {
                 if job.leg.is_some() {
                     travelling += u64::from(LOAD);
                 } else {
@@ -141,6 +200,11 @@ impl Logistics {
                     && job.opened > 0
                     && job.opened <= job.docked
                     && job.docked <= tick
+                    && (self.returns_enabled || job.phase != FreightPhase::Return)
+                    && job.delivery_due.is_some()
+                        == (self.returns_enabled && job.phase.carries_ore())
+                    && job.delivery_due.is_none_or(|due| due > job.opened
+                        && due <= tick + MAX_STOPS as u64 * 256 + DELIVERY_MARGIN + 1)
                     && open.insert(job.route[0]),
                 "invalid freight order"
             );
@@ -168,23 +232,29 @@ impl Logistics {
                     leg.departed > job.docked
                         && leg.departed <= tick
                         && leg.departed + job.travel_time(distance) == leg.arrives
-                        && leg.arrives > tick,
+                        && leg.arrives > tick
+                        && (!leg.emergency || job.phase == FreightPhase::Return),
                     "invalid freight transit time"
                 );
             }
         }
         let mut attempts = 0;
         let mut received = 0;
+        let mut returned = 0;
         for (i, station) in self.stations.iter().enumerate() {
             ensure!(
                 station.attempted <= tick
                     && station.received <= station.attempted * u64::from(LOAD)
                     && station.received.is_multiple_of(u64::from(LOAD))
+                    && station.returned <= station.attempted * u64::from(LOAD)
+                    && station.returned.is_multiple_of(u64::from(LOAD))
+                    && (self.returns_enabled || station.returned == 0)
                     && station.cross_galaxy <= station.received
                     && station.cross_galaxy.is_multiple_of(u64::from(LOAD))
                     && station.refused <= station.attempted
                     && station.retry_at <= tick + COOLDOWN
                     && station.received / u64::from(LOAD)
+                        + station.returned / u64::from(LOAD)
                         + station.refused
                         + u64::from(open.contains(&(i as u8)))
                         == station.attempted
@@ -193,10 +263,11 @@ impl Logistics {
             );
             attempts += station.attempted;
             received += station.received;
+            returned += station.returned;
         }
         let (held, travelling) = self.material();
         ensure!(
-            attempts == self.next_id - 1 && self.packed == received + held + travelling,
+            attempts == self.next_id - 1 && self.packed == received + returned + held + travelling,
             "freight material account imbalance"
         );
         Ok(())
@@ -211,6 +282,7 @@ impl Logistics {
     ) {
         let stations = &mut self.stations;
         let packed = &mut self.packed;
+        let returns_enabled = self.returns_enabled;
         let mut departure_used = vec![false; planets.len()];
         self.shipments.retain_mut(|job| {
             let buyer = job.route[0];
@@ -234,15 +306,35 @@ impl Logistics {
             if tick <= job.docked {
                 return true;
             }
+            if job.phase == FreightPhase::Cargo && job.delivery_due.is_some_and(|due| tick > due) {
+                start_return(job, tick, HoldReason::DeliveryExpired, effects);
+                return true;
+            }
             let here = job.route[job.cursor];
             let at = usize::from(here);
             if let Some(next) = job.next_stop() {
                 let to = job.route[next];
                 let distance = road_length(planets, here, to).unwrap();
                 let p = &mut planets[at];
-                let cargo = job.phase == FreightPhase::Cargo;
-                let work = if cargo { 3 + (distance / 6) as u16 } else { 1 };
-                if departure_used[at] || p.charge < work || cargo && !ready_for_cargo(p) {
+                let cargo = job.phase.carries_ore();
+                let emergency = job.phase == FreightPhase::Return && !p.operational();
+                let work = (if cargo { 3 + (distance / 6) as u16 } else { 1 })
+                    + if emergency { EMERGENCY_WORK } else { 0 };
+                let blocked = if cargo && p.surface.as_ref().unwrap().season == Season::Storm {
+                    Some(HoldReason::Storm)
+                } else if job.phase == FreightPhase::Cargo && !p.operational() {
+                    Some(HoldReason::StationOffline)
+                } else if p.charge < work {
+                    Some(HoldReason::InsufficientWork)
+                } else if departure_used[at] {
+                    Some(HoldReason::DepartureOccupied)
+                } else {
+                    None
+                };
+                if let Some(reason) = blocked {
+                    if returns_enabled && job.phase == FreightPhase::Cargo {
+                        start_return(job, tick, reason, effects);
+                    }
                     return true;
                 }
                 departure_used[at] = true;
@@ -252,6 +344,7 @@ impl Logistics {
                 job.leg = Some(Leg {
                     departed: tick,
                     arrives,
+                    emergency,
                 });
                 effects.push(Effect::LogisticsDeparted {
                     shipment: job.id,
@@ -260,6 +353,7 @@ impl Logistics {
                     phase: job.phase,
                     arrives,
                     work,
+                    emergency,
                 });
                 return true;
             }
@@ -274,6 +368,9 @@ impl Logistics {
                         *packed += u64::from(LOAD);
                         job.phase = FreightPhase::Cargo;
                         job.docked = tick;
+                        if returns_enabled {
+                            job.delivery_due = Some(job.delivery_due(planets, tick));
+                        }
                         effects.push(Effect::OrePacked {
                             shipment: job.id,
                             supplier,
@@ -281,6 +378,7 @@ impl Logistics {
                             units: LOAD,
                             stock_before,
                             work: 2,
+                            delivery_due: job.delivery_due,
                         });
                     } else if tick - job.docked >= SUPPLY_WINDOW {
                         job.phase = FreightPhase::Refusal;
@@ -303,6 +401,9 @@ impl Logistics {
                         .as_mut()
                         .unwrap();
                     if shop.ore + LOAD > ORE_LIMIT {
+                        if returns_enabled {
+                            start_return(job, tick, HoldReason::WarehouseFull, effects);
+                        }
                         return true;
                     }
                     shop.ore += LOAD;
@@ -318,6 +419,19 @@ impl Logistics {
                         units: LOAD,
                         hops: (job.route.len() - 1) as u8,
                         cross_galaxy,
+                    });
+                    false
+                }
+                FreightPhase::Return => {
+                    planets[at].stock += LOAD;
+                    let account = &mut stations[usize::from(buyer)];
+                    account.returned += u64::from(LOAD);
+                    account.retry_at = tick + COOLDOWN;
+                    effects.push(Effect::OreReturned {
+                        shipment: job.id,
+                        buyer,
+                        supplier,
+                        units: LOAD,
                     });
                     false
                 }
@@ -367,11 +481,29 @@ impl Logistics {
                 opened: tick,
                 docked: tick,
                 leg: None,
+                delivery_due: None,
             });
             self.next_id += 1;
             break;
         }
     }
+}
+
+fn start_return(job: &mut Shipment, tick: u64, reason: HoldReason, effects: &mut Vec<Effect>) {
+    let waited = tick - job.docked;
+    if waited < RETURN_WAIT && reason != HoldReason::DeliveryExpired {
+        return;
+    }
+    job.phase = FreightPhase::Return;
+    job.docked = tick;
+    effects.push(Effect::OreReturnStarted {
+        shipment: job.id,
+        buyer: job.route[0],
+        at: job.route[job.cursor],
+        supplier: *job.route.last().unwrap(),
+        reason,
+        waited,
+    });
 }
 
 fn has_relay(p: &Planet) -> bool {
@@ -555,6 +687,151 @@ mod tests {
         assert_eq!(freight.summary().cross_galaxy, 2);
         assert!(freight.shipments.is_empty());
         assert_eq!(heat, 10);
+        Ok(())
+    }
+
+    #[test]
+    fn a_legacy_load_in_flight_can_return_from_a_long_offline_relay() -> Result<()> {
+        let mut ports = stations(10);
+        ports[1].distance = 60;
+        let mut freight = Logistics::new(ports.len());
+        let total = mass(&ports, &freight);
+        let mut heat = 0;
+        for tick in 1..=71 {
+            if tick == 38 {
+                let old = freight.shipments[0].clone();
+                assert_eq!(old.phase, FreightPhase::Cargo);
+                assert_eq!(old.leg.unwrap().arrives, 41);
+                assert_eq!(old.delivery_due, None);
+                freight.enable_returns(&ports, tick);
+                assert_eq!(
+                    freight.shipments[0],
+                    Shipment {
+                        delivery_due: Some(109),
+                        ..old
+                    }
+                );
+            }
+            if tick == 41 {
+                ports[1].maintenance.as_mut().unwrap().wear = Planet::WEAR_LIMIT;
+            }
+            let mut effects = vec![];
+            freight.step(&mut ports, tick, &mut heat, &mut effects);
+            freight.validate(&ports, tick)?;
+            assert_eq!(mass(&ports, &freight), total);
+            assert_eq!(
+                ports.iter().map(|p| u64::from(p.charge)).sum::<u64>() + heat,
+                60
+            );
+            assert_eq!(freight.summary().returned, if tick == 71 { 2 } else { 0 });
+            assert_eq!(
+                ports[2].stock,
+                if (36..71).contains(&tick) { 8 } else { 10 }
+            );
+            if (41..=65).contains(&tick) {
+                assert_eq!(freight.material(), (2, 0));
+                assert_eq!(
+                    freight.shipments[0].phase,
+                    if tick < 65 {
+                        FreightPhase::Cargo
+                    } else {
+                        FreightPhase::Return
+                    }
+                );
+            }
+            match tick {
+                65 => assert!(matches!(
+                    effects.as_slice(),
+                    [Effect::OreReturnStarted {
+                        shipment: 1,
+                        at: 1,
+                        reason: HoldReason::StationOffline,
+                        waited: 24,
+                        ..
+                    }]
+                )),
+                66 => assert!(matches!(
+                    effects.as_slice(),
+                    [Effect::LogisticsDeparted {
+                        shipment: 1,
+                        from: 1,
+                        to: 2,
+                        phase: FreightPhase::Return,
+                        arrives: 70,
+                        work: 7,
+                        emergency: true
+                    }]
+                )),
+                71 => assert!(matches!(
+                    effects.as_slice(),
+                    [Effect::OreReturned {
+                        shipment: 1,
+                        buyer: 0,
+                        supplier: 2,
+                        units: 2
+                    }]
+                )),
+                _ => {}
+            }
+        }
+        assert!(freight.shipments.is_empty());
+        assert_eq!(freight.stations[0].retry_at, 131);
+        assert_eq!(freight.summary().received, 0);
+        assert_eq!(heat, 14);
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_destination_returns_overdue_cargo_along_each_inbound_hop() -> Result<()> {
+        let mut ports = stations(10);
+        let mut freight = Logistics::new(ports.len());
+        freight.enable_returns(&ports, 0);
+        let total = mass(&ports, &freight);
+        let mut heat = 0;
+        let mut legs = vec![];
+        for tick in 1..=37 {
+            if tick == 18 {
+                ports[0].stock -= ORE_LIMIT;
+                ports[0]
+                    .surface
+                    .as_mut()
+                    .unwrap()
+                    .settlement
+                    .as_mut()
+                    .unwrap()
+                    .ore = ORE_LIMIT;
+            }
+            let mut effects = vec![];
+            freight.step(&mut ports, tick, &mut heat, &mut effects);
+            freight.validate(&ports, tick)?;
+            assert_eq!(mass(&ports, &freight), total);
+            for effect in effects {
+                match effect {
+                    Effect::OrePacked { delivery_due, .. } => assert_eq!(delivery_due, Some(25)),
+                    Effect::OreReturnStarted {
+                        at, reason, waited, ..
+                    } => assert_eq!(
+                        (tick, at, reason, waited),
+                        (26, 0, HoldReason::DeliveryExpired, 8)
+                    ),
+                    Effect::LogisticsDeparted {
+                        from,
+                        to,
+                        phase: FreightPhase::Return,
+                        arrives,
+                        emergency,
+                        ..
+                    } => legs.push((tick, from, to, arrives, emergency)),
+                    _ => {}
+                }
+            }
+            assert_eq!(freight.summary().returned, if tick == 37 { 2 } else { 0 });
+        }
+        assert_eq!(legs, vec![(27, 0, 1, 31, false), (32, 1, 2, 36, false)]);
+        assert_eq!(settlement(&ports[0]).unwrap().ore, ORE_LIMIT);
+        assert_eq!(ports[2].stock, 10);
+        assert_eq!(freight.summary().received, 0);
+        assert_eq!(heat, 16);
         Ok(())
     }
 

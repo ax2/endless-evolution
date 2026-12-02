@@ -3,14 +3,16 @@
 const routeNetwork = (() => {
   const canvas = document.getElementById("route-network");
   const context = canvas.getContext("2d");
-  const color = { migration: "#8ddec2", freight: "#f8c785", signal: "#aab6ff", relief: "#eca6a9", ore: "#81d8f5" };
+  const color = { migration: "#8ddec2", freight: "#f8c785", signal: "#aab6ff", relief: "#eca6a9",
+    ore: "#81d8f5", returned: "#f5a47d" };
   const nodeColor = ["#8ddec2", "#aab6ff"];
 
   function freightLeg(job) {
     if (!job.leg) return null;
+    const returning = job.phase === "return";
     return {from: job.route[job.cursor],
-      to: job.route[job.cursor + (job.phase === "request" ? 1 : -1)],
-      cargo: job.phase === "cargo", ...job.leg};
+      to: job.route[job.cursor + (job.phase === "request" || returning ? 1 : -1)],
+      cargo: job.phase === "cargo" || returning, returning, ...job.leg};
   }
 
   function render(state, selection, nameOf) {
@@ -81,7 +83,7 @@ const routeNetwork = (() => {
       const side = (trip.from < trip.to ? -1 : 1) * (kind === "ore" ? 10 : 4);
       const y = from.y + (to.y - from.y) * travel + side;
       if (kind === "ore") {
-        context.strokeStyle = context.fillStyle = color.ore;
+        context.strokeStyle = context.fillStyle = trip.returning ? color.returned : color.ore;
         if (trip.cargo) context.fillRect(x - 4, y - 4, 8, 8);
         else context.strokeRect(x - 3, y - 3, 6, 6);
       } else if (kind === "relief") {

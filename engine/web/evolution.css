@@ -53,7 +53,8 @@ button, select { font: inherit; }
 .relief-flow small { color: var(--muted); display: block; }
 #relief-history, #recovery-history, #freight-history { background: #151f2d; color: var(--accent); border: 1px solid var(--line); border-radius: 5px; padding: 3px 8px; cursor: pointer; }
 #ore-legend, .freight-totals span { color: #81d8f5; }
-.freight-totals { grid-template-columns: repeat(4,minmax(0,1fr)); }
+.freight-totals { grid-template-columns: repeat(auto-fit,minmax(108px,1fr)); }
+#ore-return-legend, .freight-totals #ore-returned { color: #f5a47d; }
 .freight-table { overflow: auto; max-height: 25rem; }
 .freight-table table { width: 100%; text-align: left; }
 .freight-table th { position: sticky; top: 0; background: #101a28; }

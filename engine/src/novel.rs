@@ -149,6 +149,7 @@ impl Novel {
             "recovered_parts":state.planets.iter().filter_map(|p|p.recovery.as_ref().map(|r|r.produced)).sum::<u64>(),
             "ore_delivered":freight.as_ref().map_or(0,|f|f.received),
             "cross_galaxy_ore":freight.as_ref().map_or(0,|f|f.cross_galaxy),
+            "returned_ore":freight.as_ref().map_or(0,|f|f.returned),
             "colonies":state.planets.iter().filter(|p|!p.cells.is_empty() || p.surface.as_ref().is_some_and(|s|!s.bodies.is_empty())).count(),
             "rules":state.rules().split(';').next(),
             "latest":milestones.into_iter().take(6).collect::<Vec<_>>()

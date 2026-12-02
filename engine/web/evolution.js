@@ -16,7 +16,9 @@ const reliefDecisions = {approve: "批准发货", protect_reserve: "本地库存
   storm: "风暴期间暂停发货", insufficient_work: "可用功不足"};
 const recoveryStages = {sorting: "分拣", remanufacturing: "再制", inspection: "检验"};
 const recoverySources = {launchpad: "拆解发射台", worn_parts: "再制磨损废件"};
-const freightPhases = {request: "寻源信号", cargo: "原料", refusal: "拒绝回执"};
+const freightPhases = {request: "寻源信号", cargo: "原料", refusal: "拒绝回执", return: "退运原料"};
+const holdReasons = {warehouse_full: "仓库空间不足", station_offline: "设备停机", storm: "风暴",
+  insufficient_work: "可用功不足", departure_occupied: "发货时隙已占用", delivery_expired: "超过交付期限"};
 
 function element(tag, content, className) {
   const node = document.createElement(tag);
@@ -138,8 +140,12 @@ function renderSites(state) {
 }
 
 function renderFreight(state, totals) {
+  const returns = !!state.logistics?.returns_enabled;
   $("freight-section").hidden = !totals;
   $("ore-legend").hidden = !totals;
+  $("ore-return-legend").hidden = !returns;
+  $("ore-return-rules").hidden = !returns;
+  $("ore-return-total").hidden = !returns;
   $("filter").querySelector('[value="logistics"]').hidden = !totals;
   if (!totals) {
     if ($("filter").value === "logistics") $("filter").value = "milestones";
@@ -148,6 +154,7 @@ function renderFreight(state, totals) {
   $("ore-travelling").textContent = totals.travelling;
   $("ore-held").textContent = totals.held;
   $("ore-received").textContent = totals.received;
+  $("ore-returned").textContent = totals.returned;
   $("ore-cross-galaxy").textContent = totals.cross_galaxy;
   const shipments = state.logistics.shipments;
   $("freight-empty").hidden = !!shipments.length;
@@ -166,10 +173,20 @@ function renderFreight(state, totals) {
       else if (station.surface.season === "storm") waiting = "风暴期间暂存";
       else waiting = "暂存，等待下一航段";
     }
+    if (job.phase === "return") {
+      if (job.cursor === job.route.length - 1) waiting = "等候供应站收回底物";
+      else if (station.surface.season === "storm") waiting = "风暴期间暂存退运原料";
+      else if (station.maintenance.wear >= 12) waiting = "等待应急发货";
+      else waiting = "等待下一退运航段";
+    }
     const position = leg
-      ? nameOf(leg.from) + " → " + nameOf(leg.to) + " · " + freightPhases[job.phase] + " · 第 " + leg.arrives + " 步到达"
+      ? nameOf(leg.from) + " → " + nameOf(leg.to) + " · " + freightPhases[job.phase] + " · 第 " + leg.arrives + " 步到达" +
+        (leg.emergency ? " · 应急发货" : "")
       : nameOf(here) + " · " + waiting;
-    row.append(route, element("td", position), element("td", job.phase === "cargo" ? nameOf(job.route[0]) : "尚无货物"));
+    const custody = element("td", position);
+    if (job.phase === "cargo" && job.delivery_due != null)
+      custody.append(element("small", "交付期限 · 第 " + job.delivery_due + " 步"));
+    row.append(route, custody, element("td", ["cargo", "return"].includes(job.phase) ? nameOf(job.route[0]) : "尚无货物"));
     return row;
   });
   $("freight-shipments").replaceChildren(...rows);
@@ -329,16 +346,22 @@ function describe(effect) {
   const place = nameOf(effect.planet);
   switch (effect.kind) {
     case "logistics_introduced": return "启用多航段原料转运";
+    case "freight_returns_introduced": return "启用原料交付期限与退运制度";
     case "ore_requested": return "原料 #" + effect.shipment + " · 申请路线 " + effect.route.map(nameOf).join(" → ");
     case "logistics_departed": return "原料 #" + effect.shipment + " · " + freightPhases[effect.phase] + "从"
-      + nameOf(effect.from) + "发往" + nameOf(effect.to) + " · 耗功 " + effect.work + " · 第 " + effect.arrives + " 步到达";
+      + nameOf(effect.from) + "发往" + nameOf(effect.to) + " · 耗功 " + effect.work + " · 第 " + effect.arrives + " 步到达"
+      + (effect.emergency ? " · 应急发货" : "");
     case "logistics_arrived": return "原料 #" + effect.shipment + " · " + freightPhases[effect.phase] + "到达" + nameOf(effect.to);
     case "ore_packed": return "原料 #" + effect.shipment + " · " + nameOf(effect.supplier) + "备料 " + effect.units
-      + " 份，耗功 " + effect.work + " · 货主 " + nameOf(effect.buyer);
+      + " 份，耗功 " + effect.work + " · 货主 " + nameOf(effect.buyer)
+      + (effect.delivery_due != null ? " · 第 " + effect.delivery_due + " 步前交付（含当步）" : "");
     case "ore_unavailable": return "原料 #" + effect.shipment + " · " + nameOf(effect.supplier) + "未能备料，发回拒绝";
     case "ore_request_closed": return "原料 #" + effect.shipment + " · " + nameOf(effect.buyer) + "收到拒绝，运单关闭";
     case "ore_delivered": return "原料 #" + effect.shipment + " · " + nameOf(effect.buyer) + "入库 " + effect.units
       + " 份 · " + effect.hops + " 段" + (effect.cross_galaxy ? " · 跨星系" : "");
+    case "ore_return_started": return "原料 #" + effect.shipment + " · " + nameOf(effect.at) + "启动退运 · "
+      + holdReasons[effect.reason] + " · 本站暂存 " + effect.waited + " 步";
+    case "ore_returned": return "原料 #" + effect.shipment + " · " + nameOf(effect.supplier) + "收回 " + effect.units + " 份底物，运单关闭";
     case "recovery_introduced": return "工坊开始预留废件，并登记分阶段复产";
     case "recovery_started": return place + " · " + recoverySources[effect.source] + " · 预留 " + effect.material + " 份材料，耗功 " + effect.work;
     case "recovery_progress": return place + " · " + recoverySources[effect.source] + " · 完成"
@@ -394,7 +417,8 @@ function renderTimeline(data) {
   const rows = events.filter(({effect}) => {
     if (filter === "site") return related(effect).includes(selected);
     if (filter === "traffic") return effect.shipment !== undefined || ["transfer_sent", "transfer_arrived", "departure", "arrival"].includes(effect.kind);
-    if (filter === "logistics") return effect.kind === "logistics_introduced" || effect.shipment !== undefined;
+    if (filter === "logistics") return effect.kind === "logistics_introduced" ||
+      effect.kind === "freight_returns_introduced" || effect.shipment !== undefined;
     if (filter === "relief") return effect.kind.startsWith("relief_") || !!effect.transfer?.petition;
     if (filter === "recovery") return effect.kind.startsWith("recovery_") || effect.kind === "launchpad_rebuilt";
     return true;

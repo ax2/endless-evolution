@@ -19,7 +19,8 @@ const errors = {
 const scale = {cell:"细胞生态", organization:"协作组织", organism:"多细胞", settlement:"聚落",
   industry:"地表工业", space:"行星际", interstellar:"星际", intergalactic:"跨星系"};
 const statuses = { queued:"排队", running:"写作中", completed:"已完成", error:"生成未完成" };
-const eventNames = {logistics_introduced:"启用多段星际原料转运", ore_requested:"开启原料寻源",
+const eventNames = {logistics_introduced:"启用多段星际原料转运", freight_returns_introduced:"制定原料交付期限与退运规则",
+  ore_return_started:"原料启动退运", ore_returned:"供应站收回退运底物", ore_requested:"开启原料寻源",
   ore_packed:"供应站完成备料", logistics_arrived:"原料在航段交接", ore_delivered:"原料在目的地入库",
   ore_request_closed:"收到拒绝信号，关闭原料运单",
   recovery_introduced:"启用工业复产工序", recovery_started:"准备本地材料复产",
@@ -79,15 +80,15 @@ function render(data) {
     ["天体", s.sites], ["活跃生态", s.colonies], ["聚落", s.settlements], ["已建中继站", s.relay_sites],
     ["用于检修的互助部件", s.relief_spent],
     ["本地再制合格部件", s.recovered_parts],
-    ["多段转运入库原料", s.ore_delivered], ["其中跨星系", s.cross_galaxy_ore],
+    ["多段转运入库原料", s.ore_delivered], ["其中跨星系", s.cross_galaxy_ore], ["退回供应站的原料", s.returned_ore],
   ].flatMap(([label,n]) => [create("dt",label),create("dd",format(n))]));
   node("setting").textContent = s.facts;
   const canonKey = JSON.stringify([s.latest,data.volumes]);
   if (canonKey !== eventsKey) {
     eventsKey = canonKey;
     node("canon-events").replaceChildren(...(s.latest.length ? s.latest.map(({tick,effect}) => {
-      const site = effect.planet ?? effect.to ?? effect.transfer?.to
-        ?? (effect.kind === "ore_packed" ? effect.supplier : effect.buyer) ?? effect.route?.[0];
+      const site = effect.planet ?? effect.to ?? effect.at ?? effect.transfer?.to
+        ?? (["ore_packed", "ore_returned"].includes(effect.kind) ? effect.supplier : effect.buyer) ?? effect.route?.[0];
       const place = ["潮源","近邻","远星"][site] ?? (site == null ? "" : "勘测地 " + (site + 1));
       const label = effect.kind === "relief_decided"
         ? (effect.decision === "approve" ? "批准聚落互助" : "拒绝聚落互助")

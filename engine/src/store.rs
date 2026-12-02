@@ -529,7 +529,8 @@ impl Store {
                                     "repair_stock":c.material(),"received":c.received,"spent":c.spent})),
                                 "recovery":p.recovery.as_ref().map(|r|json!({"batch":r.batch,
                                     "parts_produced":r.produced,"launchpads_dismantled":r.dismantled})),
-                                "ore_received":w.logistics.as_ref().map(|freight|freight.stations[id].received)})).collect::<Vec<_>>()});
+                                "ore_received":w.logistics.as_ref().map(|freight|freight.stations[id].received),
+                                "ore_returned":w.logistics.as_ref().map(|freight|freight.stations[id].returned)})).collect::<Vec<_>>()});
                     }
                 }
                 let delta: Delta = serde_json::from_str(&raw)?;
@@ -969,6 +970,7 @@ fn decode_state(text: &str, rules: &str) -> Result<State> {
         evolution::RELIEF_RULES,
         evolution::RECOVERY_RULES,
         evolution::LOGISTICS_RULES,
+        evolution::RETURN_RULES,
     ]
     .iter()
     .any(|known| rules == hash(known))
@@ -1027,6 +1029,7 @@ fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Resu
             | evolution::RELIEF_RULES
             | evolution::RECOVERY_RULES
             | evolution::LOGISTICS_RULES
+            | evolution::RETURN_RULES
     ) {
         let Delta::Evolution { turn } = delta else {
             bail!("unexpected biosphere event")
@@ -1048,6 +1051,7 @@ fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Resu
                     | evolution::RELIEF_RULES
                     | evolution::RECOVERY_RULES
                     | evolution::LOGISTICS_RULES
+                    | evolution::RETURN_RULES
             ) && after.revision().is_multiple_of(256))
         {
             tx.execute(
@@ -1064,6 +1068,9 @@ fn milestone_key(effect: &evolution::Effect) -> Option<(u8, &'static str)> {
     use crate::recovery::RecoverySource;
     use evolution::Effect::*;
     Some(match effect {
+        FreightReturnsIntroduced => (0, "freight_returns"),
+        OreReturnStarted { at, .. } => (*at, "ore_return_started"),
+        OreReturned { supplier, .. } => (*supplier, "ore_returned"),
         LogisticsIntroduced => (0, "logistics_charter"),
         OreRequested { route, .. } => (*route.first()?, "ore_requested"),
         OrePacked { supplier, .. } => (*supplier, "ore_packed"),
