@@ -11,6 +11,7 @@ pub mod gateway;
 pub mod observatory;
 pub mod planetary;
 pub mod regions;
+pub mod relief;
 pub mod store;
 pub mod validation;
 pub mod workshop;

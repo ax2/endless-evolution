@@ -82,7 +82,7 @@ impl RunningWorld {
                 let _lock = lock;
                 loop {
                     thread::sleep(cadence);
-                    match store.evolve_with_industry(receive.try_recv().ok(), true) {
+                    match store.evolve_latest(receive.try_recv().ok()) {
                         Ok(State::Evolution(w)) if w.tick.is_multiple_of(4) => {
                             let mut history = history.lock().unwrap();
                             history.push_back(Sample::from_world(&w));

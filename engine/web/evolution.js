@@ -12,6 +12,8 @@ let frameRequest = 0;
 let timelineContents = "";
 let timelineRows = new Map();
 let selected = 0;
+const reliefDecisions = {approve: "批准发货", protect_reserve: "本地库存不足", protect_workshop: "本地设备需要检修",
+  storm: "风暴期间暂停发货", insufficient_work: "可用功不足"};
 
 function element(tag, content, className) {
   const node = document.createElement(tag);
@@ -50,6 +52,11 @@ function select(index) {
 
 $("site").onchange = (event) => select(Number(event.target.value));
 $("filter").onchange = () => { if (view) renderTimeline(view); };
+$("relief-history").onclick = () => {
+  $("filter").value = "relief";
+  if (view) renderTimeline(view);
+  $("filter").focus();
+};
 $("genesis").onclick = () => openFrame(0, 0);
 $("return-live").onclick = () => {
   frameRequest++;
@@ -86,6 +93,7 @@ function renderSites(state) {
   });
   $("site").value = selected;
   routeNetwork.render(state, selected, nameOf);
+  renderRelief(state);
   const transit = [
     ...state.in_transit.map((ship) => [ship, "移民 #" + ship.cell.id]),
     ...(state.traffic ?? []).map((trip) => [trip, freightLabel(trip)]),
@@ -113,6 +121,45 @@ function renderSites(state) {
     }
   }
   out.replaceChildren(element("p", summary, "empty"), table);
+}
+
+function renderRelief(state) {
+  const councils = state.planets.flatMap((p) => p.council && p.surface?.settlement?.relay ? [p.council] : []);
+  $("relief-section").hidden = !state.planets[0].council;
+  $("relief-legend").hidden = $("relief-section").hidden;
+  $("filter").querySelector('[value="relief"]').hidden = $("relief-section").hidden;
+  if ($("relief-section").hidden) {
+    if ($("filter").value === "relief") $("filter").value = "milestones";
+    return;
+  }
+  const reduce = (measure) => councils.reduce((total,council) => total + measure(council), 0);
+  $("relief-summary").textContent = councils.length + " 座中继站 · " + reduce((c) => Number(!!c.pending)) + " 项未结申请";
+  $("relief-carried").textContent = (state.traffic ?? []).reduce((n,t) => n + (t.freight === "relief_parts" ? t.units : 0),0);
+  $("relief-stored").textContent = reduce((c) => c.reserve?.units ?? 0);
+  $("relief-used").textContent = reduce((c) => c.spent);
+  const planet = state.planets[selected];
+  const c = planet.council;
+  $("relief-site").textContent = nameOf(selected) + " · 互助档案";
+  if (!planet.surface?.settlement?.relay) {
+    $("relief-status").textContent = "中继站建成后可参与互助。";
+    $("relief-readings").replaceChildren();
+    return;
+  }
+  const pending = c.pending;
+  $("relief-status").textContent = pending
+    ? "第 " + pending.petition.issued + " 步向" + nameOf(pending.petition.donor) + "申请 · "
+      + (pending.approved ? "已收到批准，等待部件" : "等待答复")
+    : c.reserve ? "来自" + nameOf(c.reserve.petition.donor) + "的部件已入应急储备"
+    : state.tick < c.next_appeal ? "第 " + c.next_appeal + " 步后可再次求助" : "暂无未结申请";
+  $("relief-readings").replaceChildren(...[
+    ["连续缺件", c.shortage === 6 ? "至少 6 步" : c.shortage + " 步"], ["待审来函", c.inbox.length],
+    ["累计发出", c.sent + " 部件"], ["累计收到", c.received + " 部件"],
+    ["已用于检修", c.spent + " 部件"], ["本地拒绝", c.declined + " 次"],
+  ].map(([label,value]) => {
+    const row = element("div");
+    row.append(element("dt",label), element("dd",value));
+    return row;
+  }));
 }
 
 function metrics(rows) {
@@ -185,6 +232,10 @@ function renderSurface(planet) {
 }
 
 function freightLabel(transfer) {
+  if (transfer.freight === "relief_petition") return "维修补给申请";
+  if (transfer.freight === "relief_approved") return "批准回执";
+  if (transfer.freight === "relief_rejected") return "拒绝回执";
+  if (transfer.freight === "relief_parts") return "互助补给 · " + transfer.units + " 部件";
   if (transfer.freight === "order_blueprint") return "蓝图请求";
   if (transfer.freight === "order_parts") return "部件请求";
   return transfer.freight === "blueprint" ? "工坊蓝图" : transfer.units + " 个部件";
@@ -193,8 +244,12 @@ function freightLabel(transfer) {
 function describe(effect) {
   const place = nameOf(effect.planet);
   switch (effect.kind) {
+    case "relief_introduced": return "启用聚落互助协定，建立应急信号链";
+    case "relief_decided": return place + " · 审理" + nameOf(effect.petition.requester) + "第 " + effect.petition.issued +
+      " 步申请 · " + reliefDecisions[effect.decision] + " · 本地库存 " + effect.available_parts + " 部件，磨损 " + effect.wear + "/12";
+    case "relief_used": return place + " · 使用来自" + nameOf(effect.petition.donor) + "的互助部件，磨损降至 " + effect.wear;
     case "maintenance_introduced": return "世界开始记录设备磨损、检修与回收";
-    case "district_offline": return place + " · 设备停机，暂停勘测、发射和新调度，在途运输继续";
+    case "district_offline": return place + " · 设备停机，暂停勘测、发射及常规新调度，在途运输继续";
     case "equipment_serviced": return place + " · 用一份部件和 3 单位功检修，磨损降至 " + effect.wear;
     case "scrap_recycled": return place + " · 用 2 单位功将一份废料还原为底物";
     case "birth": return place + " · #" + effect.parent + " 复制为 #" + effect.id + (effect.model_assisted ? " · 继承模型候选变体" : "");
@@ -233,10 +288,12 @@ function describe(effect) {
 function renderTimeline(data) {
   const filter = $("filter").value;
   const events = filter === "milestones" ? data.milestones : data.timeline;
-  const related = (effect) => [effect.planet, effect.from, effect.to, effect.transfer?.from, effect.transfer?.to];
+  const related = (effect) => [effect.planet, effect.from, effect.to, effect.transfer?.from, effect.transfer?.to,
+    effect.petition?.requester, effect.petition?.donor];
   const rows = events.filter(({effect}) => {
     if (filter === "site") return related(effect).includes(selected);
     if (filter === "traffic") return ["transfer_sent", "transfer_arrived", "departure", "arrival"].includes(effect.kind);
+    if (filter === "relief") return effect.kind.startsWith("relief_") || !!effect.transfer?.petition;
     return true;
   });
   if (filter !== "milestones") rows.splice(50);

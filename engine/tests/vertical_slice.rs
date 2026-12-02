@@ -82,6 +82,7 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
     assert!(page.contains("世界概况") && page.contains("现场谱系"));
     assert!(page.contains("天体观测台"));
     assert!(page.contains("route-network") && page.contains("潮源纪"));
+    assert!(page.contains("聚落互助"));
     let read = |route: &str| -> Result<Value> {
         let raw = agent
             .get(format!("{url}{route}"))
@@ -140,6 +141,7 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
     let before = clock()?;
     std::thread::sleep(Duration::from_millis(2100));
     assert!(clock()? > before);
+    assert_eq!(read("api/novel")?["setting"]["rules"], "evolution.v4");
     assert!(portable.join("saves/biosphere.db").is_file());
     let bay = agent
         .get(format!("{url}bay"))
@@ -284,8 +286,8 @@ fn surface_model_trial_binds_environment_and_ancestry() -> Result<()> {
 }
 
 #[test]
-fn biosphere_migrates_at_a_committed_tick_and_replays_both_rules() -> Result<()> {
-    use endless_evolution::evolution::{INDUSTRY_RULES, SURFACE_RULES};
+fn biosphere_migrates_at_committed_ticks_and_replays_all_surface_rules() -> Result<()> {
+    use endless_evolution::evolution::{INDUSTRY_RULES, RELIEF_RULES, SURFACE_RULES};
     let save = Save::new();
     let path = save.db();
     let mut store = Store::create_biosphere(&path)?;
@@ -319,6 +321,17 @@ fn biosphere_migrates_at_a_committed_tick_and_replays_both_rules() -> Result<()>
             .iter()
             .all(|point| point["tick"].as_u64().unwrap() < 540)
     );
+    let pre_charter = store.current()?;
+    let charter = store.evolve_latest(None)?;
+    assert_eq!(charter.rules(), RELIEF_RULES);
+    assert_eq!(store.event(1401)?["before"], pre_charter.digest());
+    assert_eq!(store.evolution_frame(1401)?.unwrap(), charter);
+    for _ in 0..440 {
+        store.evolve_latest(None)?;
+    }
+    let evidence = store.novel_evidence(1401, 1841)?;
+    assert_eq!(evidence["counts"]["relief_introduced"], 1);
+    assert!(evidence["counts"]["relief_decided"].as_u64().unwrap_or(0) > 0);
     drop(store);
     let mut store = Store::open(&path, true)?;
     assert_eq!(store.recover()?.digest(), store.current()?.digest());

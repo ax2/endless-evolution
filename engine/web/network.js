@@ -3,7 +3,7 @@
 const routeNetwork = (() => {
   const canvas = document.getElementById("route-network");
   const context = canvas.getContext("2d");
-  const color = { migration: "#8ddec2", freight: "#f8c785", signal: "#aab6ff" };
+  const color = { migration: "#8ddec2", freight: "#f8c785", signal: "#aab6ff", relief: "#eca6a9" };
   const nodeColor = ["#8ddec2", "#aab6ff"];
 
   function render(state, selection, nameOf) {
@@ -60,17 +60,29 @@ const routeNetwork = (() => {
     context.setLineDash([]);
     const trips = [
       ...state.in_transit.map((trip) => [trip, "migration"]),
-      ...(state.traffic ?? []).map((trip) => [trip, trip.freight === "parts" ? "freight" : "signal"]),
+      ...(state.traffic ?? []).map((trip) => [trip, trip.petition ? "relief" : trip.units ? "freight" : "signal"]),
     ];
     for (const [trip, kind] of trips) {
       const from = positions[trip.from];
       const to = positions[trip.to];
       const distance = planets[Math.max(trip.from, trip.to)].distance;
-      const duration = kind === "signal" ? Math.ceil(distance / 2) : distance;
+      const duration = kind === "migration" || trip.units ? distance : Math.ceil(distance / 2);
       const travel = Math.max(0, Math.min(1, 1 - (trip.arrives - state.tick) / duration));
       const x = from.x + (to.x - from.x) * travel;
       const y = from.y + (to.y - from.y) * travel + (trip.from < trip.to ? -4 : 4);
-      dot(x, y, 4, color[kind]);
+      if (kind === "relief") {
+        context.beginPath();
+        context.moveTo(x, y - 6);
+        context.lineTo(x + 6, y);
+        context.lineTo(x, y + 6);
+        context.lineTo(x - 6, y);
+        context.closePath();
+        context.strokeStyle = context.fillStyle = color.relief;
+        if (trip.units) context.fill();
+        else context.stroke();
+      } else {
+        dot(x, y, 4, color[kind]);
+      }
     }
     planets.forEach((p, i) => {
       const {x, y} = positions[i];

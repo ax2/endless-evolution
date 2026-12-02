@@ -3,6 +3,7 @@ use crate::{
     ecology,
     gateway::{self, Tape},
     planetary::{self, Policy, Season, Surface, Transfer},
+    relief::{self, Council, Petition, ReliefDecision},
     world::hash,
 };
 use anyhow::{Result, ensure};
@@ -12,6 +13,8 @@ use serde_json::{Value, json};
 pub const RULES: &str = "evolution.v1;sites=20;body=2;facility=3;hull=4;capacity=12;maxage=13..19;survey=seeded-ledger;model=local-or-validated";
 pub const SURFACE_RULES: &str = "evolution.v2;sites=20;climate=18;organs=core,shell;multiple-generations;workshop,launcher,relay;two-trials;message-orders,delayed-freight";
 pub const INDUSTRY_RULES: &str = "evolution.v3;surface=v2;equipment-wear=12;repair-and-recycle;freight-requires-operational-stations";
+pub const RELIEF_RULES: &str =
+    "evolution.v4;industry=v3;delayed-relief;local-reserve-decision;emergency-dock";
 const SITE_LIMIT: usize = 20;
 const BACKGROUND: u16 = 80 * (SITE_LIMIT as u16 - 3);
 const SURFACE_MATERIAL: u16 = 60;
@@ -92,6 +95,8 @@ pub struct Planet {
     pub surface: Option<Surface>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maintenance: Option<Maintenance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub council: Option<Council>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,6 +288,19 @@ impl Proposal {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Effect {
+    ReliefIntroduced,
+    ReliefDecided {
+        planet: u8,
+        petition: Petition,
+        decision: ReliefDecision,
+        available_parts: u16,
+        wear: u8,
+    },
+    ReliefUsed {
+        planet: u8,
+        petition: Petition,
+        wear: u8,
+    },
     MaintenanceIntroduced,
     DistrictOffline {
         planet: u8,
@@ -408,6 +426,15 @@ pub struct Turn {
     pub effects: Vec<Effect>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     enable_maintenance: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    enable_relief: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RuleUpgrade {
+    Hold,
+    Industry,
+    Latest,
 }
 
 impl World {
@@ -471,7 +498,9 @@ impl World {
     }
 
     pub fn rules(&self) -> &'static str {
-        if self
+        if self.planets.first().is_some_and(|p| p.council.is_some()) {
+            RELIEF_RULES
+        } else if self
             .planets
             .first()
             .is_some_and(|p| p.maintenance.is_some())
@@ -592,6 +621,7 @@ impl World {
                 .sum::<u64>()
                 + p.surface.as_ref().map_or(0, Surface::material)
                 + p.maintenance.as_ref().map_or(0, |m| u64::from(m.scrap))
+                + p.council.as_ref().map_or(0, Council::material)
                 + p.organization
                     .as_ref()
                     .map_or(0, |o| 3 * u64::from(o.facility));
@@ -631,9 +661,11 @@ impl World {
             );
             Ok(())
         };
+        let rules = self.rules();
         for (index, p) in self.planets.iter().enumerate() {
             ensure!(
-                p.maintenance.is_some() == (self.rules() == INDUSTRY_RULES)
+                p.maintenance.is_some() == matches!(rules, INDUSTRY_RULES | RELIEF_RULES)
+                    && p.council.is_some() == (rules == RELIEF_RULES)
                     && p.maintenance
                         .as_ref()
                         .is_none_or(|m| self.traffic.is_some() && m.wear <= Planet::WEAR_LIMIT),
@@ -706,6 +738,14 @@ impl World {
         ensure!(bodies.is_disjoint(&ids), "entity id collision");
         if let Some(traffic) = &self.traffic {
             planetary::validate_transit(traffic, &self.planets, self.tick)?;
+            if rules == RELIEF_RULES {
+                relief::validate(traffic, &self.planets, self.tick)?;
+            } else {
+                ensure!(
+                    traffic.iter().all(|trip| !trip.freight.is_relief()),
+                    "relief before charter"
+                );
+            }
         }
         let ledger = self.ledger();
         ensure!(
@@ -720,21 +760,29 @@ impl World {
     }
 
     pub fn plan(&self, proposal: Option<Proposal>) -> Result<Turn> {
-        self.plan_with_industry(proposal, false)
+        self.plan_with_upgrade(proposal, RuleUpgrade::Hold)
     }
 
-    pub(crate) fn plan_with_industry(
+    pub(crate) fn plan_with_upgrade(
         &self,
         proposal: Option<Proposal>,
-        upgrade: bool,
+        upgrade: RuleUpgrade,
     ) -> Result<Turn> {
         Ok(self
-            .simulate(proposal, upgrade && self.rules() == SURFACE_RULES)?
+            .simulate(
+                proposal,
+                !matches!(upgrade, RuleUpgrade::Hold) && self.rules() == SURFACE_RULES,
+                matches!(upgrade, RuleUpgrade::Latest) && self.rules() == INDUSTRY_RULES,
+            )?
             .1)
     }
 
     pub(crate) fn apply(&self, turn: &Turn) -> Result<Self> {
-        let (next, verified) = self.simulate(turn.proposal.clone(), turn.enable_maintenance)?;
+        let (next, verified) = self.simulate(
+            turn.proposal.clone(),
+            turn.enable_maintenance,
+            turn.enable_relief,
+        )?;
         ensure!(
             &verified == turn,
             "evolution event differs from verified commit"
@@ -746,6 +794,7 @@ impl World {
         &self,
         proposal: Option<Proposal>,
         enable_maintenance: bool,
+        enable_relief: bool,
     ) -> Result<(Self, Turn)> {
         self.validate()?;
         let mut next = self.clone();
@@ -765,6 +814,13 @@ impl World {
                 planet.maintenance = Some(Maintenance::default());
             }
             effects.push(Effect::MaintenanceIntroduced);
+        }
+        if enable_relief {
+            ensure!(self.rules() == INDUSTRY_RULES, "invalid relief transition");
+            for planet in &mut next.planets {
+                planet.council = Some(Council::default());
+            }
+            effects.push(Effect::ReliefIntroduced);
         }
         if next.pending.as_ref().is_some_and(|p| p.expires < t) {
             let expired = next.pending.take().unwrap();
@@ -904,6 +960,9 @@ impl World {
             }
         }
         if let Some(traffic) = &mut next.traffic {
+            if next.planets[0].council.is_some() {
+                relief::dispatch(traffic, &mut next.planets, t, &mut next.heat, &mut effects);
+            }
             planetary::dispatch(traffic, &mut next.planets, t, &mut next.heat, &mut effects);
         }
         next.validate()?;
@@ -913,6 +972,7 @@ impl World {
                 proposal,
                 effects,
                 enable_maintenance,
+                enable_relief,
             },
         ))
     }
@@ -962,6 +1022,7 @@ impl World {
             };
         origin.charge -= 4;
         let maintenance = origin.maintenance.as_ref().map(|_| Maintenance::default());
+        let council = origin.council.as_ref().map(|_| Council::default());
         self.heat += 4;
         self.background -= stock;
         self.planets.push(Planet {
@@ -973,6 +1034,7 @@ impl World {
             galaxy,
             surface,
             maintenance,
+            council,
             ..Planet::default()
         });
         effects.push(Effect::Survey {

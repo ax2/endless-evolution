@@ -28,6 +28,7 @@ fn main() {
         "src/planetary.rs",
         "src/evolution_run.rs",
         "src/regions.rs",
+        "src/relief.rs",
         "src/challenge.rs",
         "src/commons.rs",
         "src/workshop.rs",

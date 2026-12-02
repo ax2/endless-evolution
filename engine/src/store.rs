@@ -2,7 +2,7 @@ use crate::body::{self, Scenario};
 use crate::challenge::{self, Action, Challenge};
 use crate::commons;
 use crate::ecology::{self, Ecology};
-use crate::evolution;
+use crate::evolution::{self, RuleUpgrade};
 use crate::gateway::{self, Provider, Registered, Tape};
 use crate::regions::{self, RegionalWorld};
 use crate::workshop;
@@ -363,13 +363,32 @@ impl Store {
     }
 
     pub fn evolve(&mut self, proposal: Option<evolution::Proposal>) -> Result<State> {
-        self.evolve_with_industry(proposal, false)
+        self.evolve_to(proposal, RuleUpgrade::Hold)
     }
 
     pub fn evolve_with_industry(
         &mut self,
         proposal: Option<evolution::Proposal>,
         upgrade: bool,
+    ) -> Result<State> {
+        self.evolve_to(
+            proposal,
+            if upgrade {
+                RuleUpgrade::Industry
+            } else {
+                RuleUpgrade::Hold
+            },
+        )
+    }
+
+    pub fn evolve_latest(&mut self, proposal: Option<evolution::Proposal>) -> Result<State> {
+        self.evolve_to(proposal, RuleUpgrade::Latest)
+    }
+
+    fn evolve_to(
+        &mut self,
+        proposal: Option<evolution::Proposal>,
+        upgrade: RuleUpgrade,
     ) -> Result<State> {
         let origin_hash = self.origin.digest();
         let tx = self
@@ -401,7 +420,7 @@ impl Store {
             &tx,
             &before,
             &Delta::Evolution {
-                turn: w.plan_with_industry(proposal, upgrade)?,
+                turn: w.plan_with_upgrade(proposal, upgrade)?,
             },
         )?;
         tx.commit()?;
@@ -505,7 +524,9 @@ impl Store {
                                 "organisms":p.surface.as_ref().map_or(0,|s|s.bodies.len()),
                                 "settled":p.surface.as_ref().is_some_and(|s|s.settlement.is_some()),
                                 "launch_facility":p.organization.as_ref().is_some_and(|org|org.facility),
-                                "equipment_operational":p.operational()})).collect::<Vec<_>>()});
+                                "equipment_operational":p.operational(),
+                                "relief":p.council.as_ref().map(|c|json!({"waiting":c.pending,
+                                    "repair_stock":c.material(),"received":c.received,"spent":c.spent}))})).collect::<Vec<_>>()});
                     }
                 }
                 let delta: Delta = serde_json::from_str(&raw)?;
@@ -942,6 +963,7 @@ fn decode_state(text: &str, rules: &str) -> Result<State> {
         evolution::RULES,
         evolution::SURFACE_RULES,
         evolution::INDUSTRY_RULES,
+        evolution::RELIEF_RULES,
     ]
     .iter()
     .any(|known| rules == hash(known))
@@ -995,7 +1017,7 @@ fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Resu
     )?;
     if matches!(
         after.rules(),
-        evolution::SURFACE_RULES | evolution::INDUSTRY_RULES
+        evolution::SURFACE_RULES | evolution::INDUSTRY_RULES | evolution::RELIEF_RULES
     ) {
         let Delta::Evolution { turn } = delta else {
             bail!("unexpected biosphere event")
@@ -1011,7 +1033,10 @@ fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Resu
             )? != 0;
         }
         if new_milestone
-            || (after.rules() == evolution::INDUSTRY_RULES && after.revision().is_multiple_of(256))
+            || (matches!(
+                after.rules(),
+                evolution::INDUSTRY_RULES | evolution::RELIEF_RULES
+            ) && after.revision().is_multiple_of(256))
         {
             tx.execute(
                 "INSERT INTO milestone_frame VALUES(?1,?2)",
@@ -1026,6 +1051,18 @@ fn milestone_key(effect: &evolution::Effect) -> Option<(u8, &'static str)> {
     use crate::planetary::Freight;
     use evolution::Effect::*;
     Some(match effect {
+        ReliefIntroduced => (0, "relief_charter"),
+        ReliefDecided {
+            planet, decision, ..
+        } => (
+            *planet,
+            if *decision == crate::relief::ReliefDecision::Approve {
+                "relief_approved"
+            } else {
+                "relief_declined"
+            },
+        ),
+        ReliefUsed { planet, .. } => (*planet, "relief_used"),
         MaintenanceIntroduced => (0, "maintenance"),
         DistrictOffline { planet } => (*planet, "equipment_offline"),
         EquipmentServiced { planet, .. } => (*planet, "equipment_serviced"),
@@ -1045,7 +1082,9 @@ fn milestone_key(effect: &evolution::Effect) -> Option<(u8, &'static str)> {
             match transfer.freight {
                 Freight::Blueprint => "blueprint",
                 Freight::Parts => "parts",
-                Freight::OrderBlueprint | Freight::OrderParts => return None,
+                Freight::ReliefParts => "relief_arrived",
+                Freight::ReliefPetition => "relief_petition",
+                _ => return None,
             },
         ),
         Birth {

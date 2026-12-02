@@ -56,10 +56,33 @@
     <div class="section-head"><h2 id="map-title">天体与航线</h2><p id="totals"></p></div>
     <figure class="network">
       <div class="network-scroll"><canvas id="route-network" width="900" height="212" role="img" aria-label="根据当前提交生成的航线拓扑图"></canvas></div>
-      <figcaption class="network-legend"><span>实线 有在途记录　虚线 暂无在途记录　布局为航线拓扑</span><span class="migration">● 迁徙</span><span class="freight">● 部件货运</span><span class="signal">● 信号</span></figcaption>
+      <figcaption class="network-legend"><span>实线 有在途记录　虚线 暂无在途记录　布局为航线拓扑</span><span class="migration">● 迁徙</span><span class="freight">● 部件货运</span><span class="signal">● 信号</span><span class="relief-freight" id="relief-legend" hidden>◆ 协定补给　◇ 协定信号</span></figcaption>
     </figure>
     <div id="map" class="map"></div>
     <p id="flight" class="flight"></p>
+  </section>
+  <section id="relief-section" class="relief-section" aria-labelledby="relief-title" hidden>
+    <div class="section-head"><h2 id="relief-title">聚落互助</h2><p id="relief-summary"></p></div>
+    <div class="relief-layout">
+      <div>
+        <h3 id="relief-site">当前聚落</h3>
+        <p id="relief-status" class="observation-note"></p>
+        <dl id="relief-readings" class="reading-grid"></dl>
+      </div>
+      <div>
+        <h3>协定库存与流向</h3>
+        <ul class="relief-flow" aria-label="已提交互助结算">
+          <li><span id="relief-carried">0</span><small>在途部件</small></li>
+          <li><span id="relief-stored">0</span><small>待用于检修</small></li>
+          <li><span id="relief-used">0</span><small>累计用于检修</small></li>
+        </ul>
+        <button type="button" id="relief-history">查看协定记录 ↓</button>
+      </div>
+    </div>
+    <details class="sources"><summary>聚落如何决定求助与拨付</summary>
+      <p>连续六步缺件且设备磨损达到 8 时，聚落通过独立应急通道联系一座已建中继站的邻居。信号使用半个航程，向上取整。获准后，两份部件按完整航程运输，可在请求方停机时到达应急货场。部件实际用于检修时才计入使用量。</p>
+      <p>接收方按申请步号优先处理请求，用当前本地库存、磨损、风暴和可用功决定是否放行。每次保留至少三份本地部件，审批信号耗 1 功，发出货物再耗 4 功。</p>
+    </details>
   </section>
   <section class="surface" aria-labelledby="surface-title">
     <div class="section-head">
@@ -89,7 +112,7 @@
       <div id="lineages"></div>
     </section>
     <section aria-labelledby="timeline-title">
-      <div class="section-head"><h2 id="timeline-title">演化记录</h2><select id="filter" aria-label="筛选演化记录"><option value="milestones">大事记</option><option value="site">当前天体</option><option value="traffic">星际交割</option><option value="all">近期全部</option></select></div>
+      <div class="section-head"><h2 id="timeline-title">演化记录</h2><select id="filter" aria-label="筛选演化记录"><option value="milestones">大事记</option><option value="site">当前天体</option><option value="traffic">星际交割</option><option value="relief">互助协定</option><option value="all">近期全部</option></select></div>
       <p class="history-tools"><button type="button" id="genesis">查看创始时刻</button><span id="history-status" role="status"></span></p>
       <ol id="timeline" class="timeline"></ol>
     </section>

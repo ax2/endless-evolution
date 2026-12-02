@@ -19,7 +19,8 @@ const errors = {
 const scale = {cell:"细胞生态", organization:"协作组织", organism:"多细胞", settlement:"聚落",
   industry:"地表工业", space:"行星际", interstellar:"星际", intergalactic:"跨星系"};
 const statuses = { queued:"排队", running:"写作中", completed:"已完成", error:"生成未完成" };
-const eventNames = {maintenance_introduced:"设备维护制度开始记录", district_offline:"设备首次停机",
+const eventNames = {relief_introduced:"启用聚落互助协定", relief_used:"互助部件投入检修",
+  maintenance_introduced:"设备维护制度开始记录", district_offline:"设备首次停机",
   equipment_serviced:"设备完成检修", scrap_recycled:"废料回归底物", organized:"协作组织建立",
   body_formed:"出现多细胞个体", body_budded:"多细胞亲体出芽", settlement_founded:"聚落建立",
   workshop_built:"工坊建成", facility:"发射设施建成", relay_built:"中继站启用",
@@ -71,6 +72,7 @@ function render(data) {
   node("world-tick").textContent = "更新至第 " + format(s.tick) + " 步 · " + (scale[s.scale] || s.scale);
   node("world-facts").replaceChildren(...[
     ["天体", s.sites], ["活跃生态", s.colonies], ["聚落", s.settlements], ["已建中继站", s.relay_sites],
+    ["用于检修的互助部件", s.relief_spent],
   ].flatMap(([label,n]) => [create("dt",label),create("dd",format(n))]));
   node("setting").textContent = s.facts;
   const canonKey = JSON.stringify([s.latest,data.volumes]);
@@ -79,8 +81,12 @@ function render(data) {
     node("canon-events").replaceChildren(...(s.latest.length ? s.latest.map(({tick,effect}) => {
       const site = effect.planet ?? effect.to ?? effect.transfer?.to;
       const place = ["潮源","近邻","远星"][site] ?? (site == null ? "" : "勘测地 " + (site + 1));
+      const label = effect.kind === "relief_decided"
+        ? (effect.decision === "approve" ? "批准聚落互助" : "拒绝聚落互助")
+        : ({relief_parts:"互助部件抵达", relief_petition:"互助申请送达"})[effect.transfer?.freight]
+          ?? eventNames[effect.kind] ?? "世界状态更新";
       return create("li", "第 " + format(tick) + " 步 · " + (place ? place + " · " : "") +
-        (eventNames[effect.kind] || "世界状态更新"));
+        label);
     }) : [create("li","大事记随世界提交更新。")]));
     node("outline").replaceChildren(...data.outline.map(([title, description],i) => {
       const line = create("li", "");

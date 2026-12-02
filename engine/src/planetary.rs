@@ -1,5 +1,8 @@
 //! Fictional multicellular development and settlement economies on a shared world ledger.
-use crate::evolution::{Cell, Effect, Planet};
+use crate::{
+    evolution::{Cell, Effect, Planet},
+    relief::{self, Petition},
+};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -168,6 +171,19 @@ pub enum Freight {
     Parts,
     OrderBlueprint,
     OrderParts,
+    ReliefPetition,
+    ReliefApproved,
+    ReliefRejected,
+    ReliefParts,
+}
+
+impl Freight {
+    pub(crate) fn is_relief(self) -> bool {
+        matches!(
+            self,
+            Self::ReliefPetition | Self::ReliefApproved | Self::ReliefRejected | Self::ReliefParts
+        )
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -178,6 +194,8 @@ pub struct Transfer {
     pub freight: Freight,
     pub units: u16,
     pub arrives: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub petition: Option<Petition>,
 }
 
 pub fn validate_transit(traffic: &[Transfer], planets: &[Planet], tick: u64) -> Result<()> {
@@ -195,15 +213,21 @@ pub fn validate_transit(traffic: &[Transfer], planets: &[Planet], tick: u64) -> 
                     || matches!(trip.freight, Freight::OrderBlueprint | Freight::OrderParts))
                 && settlement(to).is_some()
                 && trip.arrives > tick
+                && trip.petition.is_some() == trip.freight.is_relief()
                 && lanes.insert((trip.from, trip.to, trip.freight)),
             "invalid freight itinerary"
         );
         match trip.freight {
-            Freight::Blueprint | Freight::OrderBlueprint | Freight::OrderParts => {
+            Freight::Blueprint
+            | Freight::OrderBlueprint
+            | Freight::OrderParts
+            | Freight::ReliefPetition
+            | Freight::ReliefApproved
+            | Freight::ReliefRejected => {
                 ensure!(trip.units == 0, "message has material")
             }
-            Freight::Parts => {
-                ensure!(trip.units == 2, "invalid freight load");
+            Freight::Parts | Freight::ReliefParts => {
+                ensure!(trip.units == relief::LOAD, "invalid freight load");
             }
         }
     }
@@ -221,6 +245,13 @@ pub fn arrive(
             return true;
         }
         let destination = &mut planets[usize::from(trip.to)];
+        if trip.freight.is_relief() {
+            relief::receive(destination, trip, tick);
+            effects.push(Effect::TransferArrived {
+                transfer: trip.clone(),
+            });
+            return false;
+        }
         let settlement = destination
             .surface
             .as_mut()
@@ -248,6 +279,7 @@ pub fn arrive(
                     Freight::Blueprint
                 },
             }),
+            _ => unreachable!("relief was delivered through the council"),
         }
         effects.push(Effect::TransferArrived {
             transfer: trip.clone(),
@@ -314,6 +346,7 @@ pub fn dispatch(
                 freight,
                 units,
                 arrives: tick + delay,
+                petition: None,
             };
             effects.push(Effect::TransferSent {
                 transfer: transfer.clone(),
@@ -323,7 +356,7 @@ pub fn dispatch(
     }
 }
 
-fn settlement(p: &Planet) -> Option<&Settlement> {
+pub(crate) fn settlement(p: &Planet) -> Option<&Settlement> {
     p.surface.as_ref()?.settlement.as_ref()
 }
 
@@ -365,8 +398,12 @@ fn service_equipment(
             effects.push(Effect::DistrictOffline { planet: site });
         }
     }
-    if !storm && m.wear >= 8 && s.parts > 0 && p.charge >= 3 {
-        s.parts -= 1;
+    let has_relief = p.council.as_ref().is_some_and(|c| c.reserve.is_some());
+    if !storm && m.wear >= 8 && (has_relief || s.parts > 0) && p.charge >= 3 {
+        let supplied = p.council.as_mut().and_then(relief::Council::use_part);
+        if supplied.is_none() {
+            s.parts -= 1;
+        }
         m.scrap += 1;
         p.charge -= 3;
         *heat += 3;
@@ -375,6 +412,13 @@ fn service_equipment(
             planet: site,
             wear: m.wear,
         });
+        if let Some(petition) = supplied {
+            effects.push(Effect::ReliefUsed {
+                planet: site,
+                petition,
+                wear: m.wear,
+            });
+        }
     }
     if !storm && m.scrap > 0 && (p.stock < 16 || tick.is_multiple_of(7)) && p.charge >= 2 {
         m.scrap -= 1;
