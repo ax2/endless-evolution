@@ -85,6 +85,7 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
     assert!(page.contains("聚落互助"));
     assert!(page.contains("工业复产"));
     assert!(page.contains("星际原料转运"));
+    assert!(page.contains("自主工艺演进"));
     let read = |route: &str| -> Result<Value> {
         let raw = agent
             .get(format!("{url}{route}"))
@@ -130,38 +131,28 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
         .body_mut()
         .read_to_vec()?;
     assert!(image.starts_with(&[0xff, 0xd8, 0xff]) && image.len() > 10_000);
-    let clock = || -> Result<u64> {
-        let raw = agent
-            .get(format!("{url}api/evolution"))
-            .call()?
-            .body_mut()
-            .read_to_string()?;
-        Ok(serde_json::from_str::<Value>(&raw)?["state"]["tick"]
-            .as_u64()
-            .unwrap())
-    };
-    let before = clock()?;
-    std::thread::sleep(Duration::from_millis(2100));
-    assert!(clock()? > before);
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while read("api/novel")?["setting"]["rules"] != "evolution.v9" {
+    let before = read("api/evolution")?["state"]["tick"].as_u64().unwrap();
+    // The portable executable commits each rule change on its own clock tick.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let live = loop {
+        let live = read("api/evolution")?;
+        let tick = live["state"]["tick"].as_u64().unwrap();
+        assert_eq!(live["paused"], false, "world stopped at tick {tick}");
+        if tick > before && live["state"]["design_signals"].is_array() {
+            break live;
+        }
         assert!(
             std::time::Instant::now() < deadline,
-            "workshop learning migration did not commit"
+            "workshop learning migration did not commit by tick {tick}"
         );
         std::thread::sleep(Duration::from_millis(100));
-    }
-    assert_eq!(read("api/evolution")?["freight"]["received"], 0);
-    assert_eq!(read("api/evolution")?["freight"]["returned"], 0);
-    assert_eq!(
-        read("api/evolution")?["state"]["logistics"]["supply_enabled"],
-        true
-    );
+    };
+    assert_eq!(read("api/novel")?["setting"]["rules"], "evolution.v9");
+    assert_eq!(live["freight"]["received"], 0);
+    assert_eq!(live["freight"]["returned"], 0);
+    assert_eq!(live["state"]["logistics"]["supply_enabled"], true);
     assert!(portable.join("saves/biosphere.db").is_file());
-    assert_eq!(
-        read("api/evolution")?["state"]["design_signals"],
-        serde_json::json!([])
-    );
+    assert_eq!(live["state"]["design_signals"], json!([]));
     let bay = agent
         .get(format!("{url}bay"))
         .call()?
