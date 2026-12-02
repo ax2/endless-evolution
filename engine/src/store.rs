@@ -198,7 +198,7 @@ impl Store {
                     r.get(0)
                 })?;
             ensure!(
-                decode_state(&original, &hash(state.rules()))? == origin,
+                decode_state(&original, &hash(origin.rules()))? == origin,
                 "invalid saved origin"
             );
         }
@@ -363,6 +363,14 @@ impl Store {
     }
 
     pub fn evolve(&mut self, proposal: Option<evolution::Proposal>) -> Result<State> {
+        self.evolve_with_industry(proposal, false)
+    }
+
+    pub fn evolve_with_industry(
+        &mut self,
+        proposal: Option<evolution::Proposal>,
+        upgrade: bool,
+    ) -> Result<State> {
         let origin_hash = self.origin.digest();
         let tx = self
             .db
@@ -393,7 +401,7 @@ impl Store {
             &tx,
             &before,
             &Delta::Evolution {
-                turn: w.plan(proposal)?,
+                turn: w.plan_with_industry(proposal, upgrade)?,
             },
         )?;
         tx.commit()?;
@@ -434,6 +442,126 @@ impl Store {
             }
         }
         Ok(timeline)
+    }
+
+    pub fn novel_evidence(&self, first: u64, last: u64) -> Result<Value> {
+        ensure!(
+            first > 0 && first <= last && last - first < 4096,
+            "E_NOVEL_RANGE"
+        );
+        let state = self.current()?;
+        ensure!(
+            matches!(state, State::Evolution(_)) && last <= state.revision(),
+            "E_NOVEL_RANGE"
+        );
+        let checkpoint = if self.origin.rules() == evolution::SURFACE_RULES {
+            self.db.query_row(
+                "SELECT revision FROM milestone_frame WHERE revision < ?1 ORDER BY revision DESC LIMIT 1",
+                [first], |row|row.get::<_,u64>(0),
+            ).optional()?
+        } else {
+            None
+        };
+        let mut verified = match checkpoint {
+            Some(tick) => self.evolution_frame(tick)?.context("E_NOVEL_CHAIN")?,
+            None => self.origin.clone(),
+        };
+        let mut counts = std::collections::BTreeMap::new();
+        let mut before = String::new();
+        let mut after = verified.digest();
+        let mut anchors = std::collections::BTreeMap::new();
+        let mut stmt = self.db.prepare(
+            "SELECT revision,before_hash,delta,after_hash FROM event WHERE revision BETWEEN ?1 AND ?2 ORDER BY revision",
+        )?;
+        let mut opening = Value::Null;
+        while verified.revision() < last {
+            // End the SQLite read before simulation work so the game clock can commit.
+            let page_start = verified.revision() + 1;
+            let page_end = (page_start + 31).min(last);
+            let page = stmt
+                .query_map(params![page_start, page_end], |row| {
+                    Ok((
+                        row.get::<_, u64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            ensure!(
+                page.len() as u64 == page_end - page_start + 1,
+                "E_NOVEL_CHAIN"
+            );
+            for (tick, parent, raw, expected) in page {
+                ensure!(
+                    tick == verified.revision() + 1 && parent == after,
+                    "E_NOVEL_CHAIN"
+                );
+                if tick == first {
+                    before = parent;
+                    if let State::Evolution(w) = &verified {
+                        opening = json!({"tick":w.tick,"scale":w.scale(),"sites":w.planets.iter().enumerate()
+                            .map(|(id,p)|json!({"id":id,"star":p.star,"galaxy":p.galaxy,"cells":p.cells.len(),
+                                "organisms":p.surface.as_ref().map_or(0,|s|s.bodies.len()),
+                                "settled":p.surface.as_ref().is_some_and(|s|s.settlement.is_some()),
+                                "launch_facility":p.organization.as_ref().is_some_and(|org|org.facility),
+                                "equipment_operational":p.operational()})).collect::<Vec<_>>()});
+                    }
+                }
+                let delta: Delta = serde_json::from_str(&raw)?;
+                verified = verified.apply(&delta)?;
+                after = verified.digest();
+                ensure!(
+                    tick == verified.revision() && after == expected,
+                    "E_NOVEL_CHAIN"
+                );
+                if tick < first {
+                    continue;
+                }
+                let Delta::Evolution { turn } = delta else {
+                    bail!("E_EVOLUTION_REQUIRED");
+                };
+                for effect in turn.effects {
+                    let event = serde_json::to_value(&effect)?;
+                    let kind = event["kind"].as_str().context("E_NOVEL_EFFECT")?;
+                    *counts.entry(kind.to_owned()).or_insert(0_u64) += 1;
+                    let site = milestone_key(&effect);
+                    if let Some((site, summary)) = site {
+                        let pair = anchors.entry((site, summary)).or_insert_with(|| {
+                            let point = json!({"tick":tick,"effect":event});
+                            (point.clone(), point)
+                        });
+                        pair.1 = json!({"tick":tick,"effect":event});
+                    }
+                }
+            }
+        }
+        let mut points = anchors
+            .into_values()
+            .flat_map(|(first, last)| {
+                if first == last {
+                    vec![first]
+                } else {
+                    vec![first, last]
+                }
+            })
+            .collect::<Vec<_>>();
+        points.sort_by_key(|point| point["tick"].as_u64());
+        if points.len() > 36 {
+            let len = points.len();
+            points = (0..36)
+                .map(|i| points[i * (len - 1) / 35].clone())
+                .collect();
+        }
+        let prior = self
+            .evolution_milestones(first - 1)?
+            .into_iter()
+            .take(18)
+            .collect::<Vec<_>>();
+        Ok(
+            json!({"first":first,"last":last,"before":before,"after":after,"opening":opening,
+            "counts":counts,"points":points,"prior":prior}),
+        )
     }
 
     pub fn evolution_milestones(&self, through: u64) -> Result<Vec<Value>> {
@@ -482,7 +610,9 @@ impl Store {
         let Some((raw, expected)) = found else {
             return Ok(None);
         };
-        let state = decode_state(&raw, &hash(self.origin.rules()))?;
+        let world: evolution::World = serde_json::from_str(&raw)?;
+        world.validate()?;
+        let state = State::Evolution(world);
         ensure!(
             state.revision() == revision && state.digest() == expected,
             "milestone snapshot differs from event"
@@ -808,7 +938,14 @@ fn read_head(db: &Connection) -> Result<State> {
 }
 
 fn decode_state(text: &str, rules: &str) -> Result<State> {
-    if rules == hash(evolution::RULES) || rules == hash(evolution::SURFACE_RULES) {
+    if [
+        evolution::RULES,
+        evolution::SURFACE_RULES,
+        evolution::INDUSTRY_RULES,
+    ]
+    .iter()
+    .any(|known| rules == hash(known))
+    {
         let w: evolution::World = serde_json::from_str(text)?;
         ensure!(rules == hash(w.rules()), "rules mismatch");
         w.validate()?;
@@ -852,8 +989,14 @@ fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Resu
             BUILD
         ],
     )?;
-    tx.execute("UPDATE head SET state=?1 WHERE singleton=1", [&snapshot])?;
-    if after.rules() == evolution::SURFACE_RULES {
+    tx.execute(
+        "UPDATE head SET state=?1, rules=?2 WHERE singleton=1",
+        params![snapshot, hash(after.rules())],
+    )?;
+    if matches!(
+        after.rules(),
+        evolution::SURFACE_RULES | evolution::INDUSTRY_RULES
+    ) {
         let Delta::Evolution { turn } = delta else {
             bail!("unexpected biosphere event")
         };
@@ -867,7 +1010,9 @@ fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Resu
                 params![site, kind, after.revision()],
             )? != 0;
         }
-        if new_milestone {
+        if new_milestone
+            || (after.rules() == evolution::INDUSTRY_RULES && after.revision().is_multiple_of(256))
+        {
             tx.execute(
                 "INSERT INTO milestone_frame VALUES(?1,?2)",
                 params![after.revision(), snapshot],
@@ -881,6 +1026,10 @@ fn milestone_key(effect: &evolution::Effect) -> Option<(u8, &'static str)> {
     use crate::planetary::Freight;
     use evolution::Effect::*;
     Some(match effect {
+        MaintenanceIntroduced => (0, "maintenance"),
+        DistrictOffline { planet } => (*planet, "equipment_offline"),
+        EquipmentServiced { planet, .. } => (*planet, "equipment_serviced"),
+        ScrapRecycled { planet } => (*planet, "scrap_recycled"),
         Organized { planet, .. } => (*planet, "organization"),
         BodyFormed { planet, .. } => (*planet, "body"),
         BodyBudded { planet, .. } => (*planet, "offspring"),

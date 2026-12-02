@@ -23,6 +23,11 @@ const EVOLUTION_INDEX: &str = include_str!("../web/evolution.html");
 const EVOLUTION_STYLE: &str = include_str!("../web/evolution.css");
 const EVOLUTION_SCRIPT: &str = include_str!("../web/evolution.js");
 const OBSERVATORY_SCRIPT: &str = include_str!("../web/observatory.js");
+const NETWORK_SCRIPT: &str = include_str!("../web/network.js");
+const NOVEL_INDEX: &str = include_str!("../web/novel.html");
+const NOVEL_STYLE: &str = include_str!("../web/novel.css");
+const NOVEL_SCRIPT: &str = include_str!("../web/novel.js");
+const NOVEL_PROLOGUE: &str = include_str!("../web/novel-prologue.txt");
 const EARTH_TEXTURE: &[u8] = include_bytes!("../web/earth-blue-marble.jpg");
 const INDEX: &str = include_str!("../web/index.html");
 const STYLE: &str = include_str!("../web/style.css");
@@ -284,6 +289,36 @@ impl Session {
             }
         }
         let path = r.url();
+        if let Some(route) = path.strip_prefix("/api/novel") {
+            let Some(novel) = evolution.novel.as_ref() else {
+                return (503, JSON, json!({"error":"E_NOVEL_ARCHIVE"}).to_string());
+            };
+            let route = route.to_owned();
+            let result = match (r.method(), route.as_str()) {
+                (&Method::Get, "") => novel.index(None).map(Some),
+                (&Method::Get, route) if route.starts_with("/before/") => route[8..]
+                    .parse()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|id| novel.index(Some(id)))
+                    .map(Some),
+                (&Method::Get, route) if route.starts_with("/chapter/") => route[9..]
+                    .parse()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|id| novel.chapter(id)),
+                (&Method::Post, "/jobs") => {
+                    novel_body(r).and_then(|body| novel.enqueue(body)).map(Some)
+                }
+                (&Method::Post, "/schedule") => novel_body(r)
+                    .and_then(|body| novel.schedule(body))
+                    .map(Some),
+                _ => Ok(None),
+            };
+            return match result {
+                Ok(Some(value)) => (200, JSON, value.to_string()),
+                Ok(None) => (404, JSON, json!({"error":"E_NOT_FOUND"}).to_string()),
+                Err(error) => (400, JSON, json!({"error":error.to_string()}).to_string()),
+            };
+        }
         if r.method() == &Method::Get {
             if let Some(site) = path.strip_prefix("/api/evolution/orbit/") {
                 let site = if site == "earth" {
@@ -360,6 +395,21 @@ impl Session {
                     "text/javascript; charset=utf-8",
                     OBSERVATORY_SCRIPT.into(),
                 );
+            }
+            (&Method::Get, "/network.js", _) => {
+                return (200, "text/javascript; charset=utf-8", NETWORK_SCRIPT.into());
+            }
+            (&Method::Get, "/novel", _) => {
+                return (200, "text/html; charset=utf-8", NOVEL_INDEX.into());
+            }
+            (&Method::Get, "/novel.css", _) => {
+                return (200, "text/css; charset=utf-8", NOVEL_STYLE.into());
+            }
+            (&Method::Get, "/novel.js", _) => {
+                return (200, "text/javascript; charset=utf-8", NOVEL_SCRIPT.into());
+            }
+            (&Method::Get, "/novel-prologue.txt", _) => {
+                return (200, "text/plain; charset=utf-8", NOVEL_PROLOGUE.into());
             }
             (&Method::Get, "/api/evolution", _) => {
                 return match evolution.view() {
@@ -510,6 +560,14 @@ impl Session {
         );
         Ok(choice)
     }
+}
+
+fn novel_body<T: serde::de::DeserializeOwned>(request: &mut Request) -> Result<T> {
+    let len = request.body_length().context("E_REQUEST_LENGTH")?;
+    ensure!(len <= 512, "E_REQUEST_LENGTH");
+    let mut bytes = vec![0; len];
+    request.as_reader().read_exact(&mut bytes)?;
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 fn disabled(scenario: &Scenario, action: body::Action) -> Option<String> {

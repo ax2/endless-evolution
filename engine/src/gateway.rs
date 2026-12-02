@@ -10,6 +10,8 @@ use std::{
 
 const LIMIT: u64 = 64 * 1024;
 const TOKENS: u64 = 512;
+pub const GAME_MODEL: &str = "gpt-6-luna";
+pub const NOVEL_MODEL: &str = "gpt-6.2-sol";
 const SCHEMA: &str = include_str!("../../design/specs/llm_proposal.schema.json");
 static ENVELOPE: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
     jsonschema::validator_for(&serde_json::from_str(SCHEMA).unwrap()).expect("bundled schema")
@@ -69,6 +71,103 @@ impl Tape {
 pub trait Provider {
     fn mode(&self) -> &'static str;
     fn fetch(&self, w: &Snapshot, prompt: &str) -> Result<Tape>;
+}
+
+pub struct OpenAi {
+    pub model: String,
+    key: String,
+}
+
+impl OpenAi {
+    pub fn configured(model_variable: &str, default: &str) -> Option<Self> {
+        let key = std::env::var("OPENAI_API_KEY").ok()?;
+        let key = key.trim();
+        if key.is_empty() {
+            return None;
+        }
+        Some(Self {
+            model: std::env::var(model_variable)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| default.into()),
+            key: key.into(),
+        })
+    }
+
+    pub fn respond(
+        &self,
+        prompt: &str,
+        schema: Value,
+        max_tokens: u64,
+        effort: &str,
+        timeout: Duration,
+    ) -> Result<Tape> {
+        let payload = json!({"model":self.model,"input":prompt,"store":false,
+            "max_output_tokens":max_tokens,"reasoning":{"effort":effort},
+            "text":{"format":{"type":"json_schema","name":"endless_evolution","strict":true,"schema":schema}}});
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(timeout))
+            .proxy(None)
+            .max_redirects(0)
+            .build()
+            .new_agent();
+        let mut response = agent
+            .post("https://api.openai.com/v1/responses")
+            .header("Authorization", &format!("Bearer {}", self.key))
+            .header("Content-Type", "application/json")
+            .send(payload.to_string())
+            .map_err(|error| match error {
+                ureq::Error::StatusCode(401 | 403) => anyhow::anyhow!("E_OPENAI_AUTH"),
+                ureq::Error::StatusCode(429) => anyhow::anyhow!("E_OPENAI_LIMIT"),
+                ureq::Error::StatusCode(code) => anyhow::anyhow!("E_OPENAI_HTTP_{code}"),
+                ureq::Error::Timeout(_) => anyhow::anyhow!("E_TIMEOUT"),
+                _ => anyhow::anyhow!("E_OPENAI_CONNECTION"),
+            })?;
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(LIMIT)
+            .read_to_vec()
+            .map_err(|_| anyhow::anyhow!("E_OPENAI_BODY"))?;
+        Ok(Tape::new("openai", prompt, String::from_utf8(bytes)?))
+    }
+}
+
+pub fn receive_openai(tape: &Tape, prompt: &str, max_tokens: u64) -> Result<Received> {
+    tape.check(prompt)?;
+    ensure!(tape.provider == "openai", "E_PROVIDER_FORMAT");
+    let reply: Value = serde_json::from_str(&tape.raw).context("E_PROVIDER_FORMAT")?;
+    ensure!(reply["status"] == "completed", "E_INCOMPLETE");
+    let model = reply["model"]
+        .as_str()
+        .filter(|m| !m.is_empty() && m.len() <= 128)
+        .context("E_PROVIDER_MODEL")?;
+    let tokens = reply["usage"]["output_tokens"]
+        .as_u64()
+        .context("E_PROVIDER_USAGE")?;
+    ensure!(tokens <= max_tokens, "E_BUDGET");
+    let mut content = String::new();
+    for message in reply["output"].as_array().context("E_PROVIDER_FORMAT")? {
+        if message["type"] != "message" || message["role"] != "assistant" {
+            continue;
+        }
+        for part in message["content"].as_array().context("E_PROVIDER_FORMAT")? {
+            match part["type"].as_str() {
+                Some("output_text") => {
+                    content.push_str(part["text"].as_str().context("E_PROVIDER_FORMAT")?)
+                }
+                Some("refusal") => bail!("E_REFUSED"),
+                _ => {}
+            }
+        }
+    }
+    ensure!(!content.is_empty(), "E_PROVIDER_FORMAT");
+    Ok(Received {
+        model: model.into(),
+        tokens_in: reply["usage"]["input_tokens"].as_u64(),
+        tokens_out: Some(tokens),
+        content,
+    })
 }
 
 pub struct Fixed;

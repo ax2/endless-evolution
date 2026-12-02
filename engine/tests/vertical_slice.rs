@@ -81,6 +81,7 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
     let page = agent.get(url).call()?.body_mut().read_to_string()?;
     assert!(page.contains("世界概况") && page.contains("现场谱系"));
     assert!(page.contains("天体观测台"));
+    assert!(page.contains("route-network") && page.contains("潮源纪"));
     let read = |route: &str| -> Result<Value> {
         let raw = agent
             .get(format!("{url}{route}"))
@@ -90,6 +91,17 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
         Ok(serde_json::from_str(&raw)?)
     };
     let genesis = read("api/evolution/frame/0")?;
+    let novel = read("api/novel")?;
+    assert_eq!(novel["title"], "潮源纪");
+    assert_eq!(novel["minimum"], 2400);
+    assert!(novel["model"].is_null());
+    assert_eq!(novel["schedule"]["enabled"], false);
+    let response = agent
+        .post(format!("{url}api/novel/jobs"))
+        .header("Content-Type", "application/json")
+        .header("Origin", url.trim_end_matches('/'))
+        .send(r#"{"first":1,"last":1}"#);
+    assert!(matches!(response, Err(ureq::Error::StatusCode(400))));
     assert_eq!(genesis["state"]["tick"], genesis["observatory"]["tick"]);
     assert_eq!(genesis["observatory"]["sites"].as_array().unwrap().len(), 3);
     let ledger = &genesis["ledger"];
@@ -268,6 +280,48 @@ fn surface_model_trial_binds_environment_and_ancestry() -> Result<()> {
             .any(|e| e["kind"] == "birth" && e["response_hash"] == response_hash)
     );
     assert_eq!(store.current()?, store.recover()?);
+    Ok(())
+}
+
+#[test]
+fn biosphere_migrates_at_a_committed_tick_and_replays_both_rules() -> Result<()> {
+    use endless_evolution::evolution::{INDUSTRY_RULES, SURFACE_RULES};
+    let save = Save::new();
+    let path = save.db();
+    let mut store = Store::create_biosphere(&path)?;
+    for _ in 0..555 {
+        store.evolve(None)?;
+    }
+    let legacy = store.current()?;
+    assert_eq!(legacy.rules(), SURFACE_RULES);
+    let upgraded = store.evolve_with_industry(None, true)?;
+    assert_eq!(upgraded.rules(), INDUSTRY_RULES);
+    assert_eq!(store.evolution_frame(556)?.unwrap(), upgraded);
+    assert_eq!(store.event(556)?["before"], legacy.digest());
+    let mut serviced = false;
+    let mut recycled = false;
+    for tick in 557..=1400 {
+        store.evolve_with_industry(None, true)?;
+        let event = store.event(tick)?;
+        for effect in event["delta"]["turn"]["effects"].as_array().unwrap() {
+            serviced |= effect["kind"] == "equipment_serviced";
+            recycled |= effect["kind"] == "scrap_recycled";
+        }
+    }
+    assert!(serviced && recycled);
+    let evidence = store.novel_evidence(540, 600)?;
+    assert_eq!(evidence["after"], store.event(600)?["after"]);
+    assert_eq!(evidence["counts"]["maintenance_introduced"], 1);
+    assert!(
+        evidence["prior"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|point| point["tick"].as_u64().unwrap() < 540)
+    );
+    drop(store);
+    let mut store = Store::open(&path, true)?;
+    assert_eq!(store.recover()?.digest(), store.current()?.digest());
     Ok(())
 }
 

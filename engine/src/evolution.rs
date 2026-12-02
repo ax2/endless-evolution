@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 pub const RULES: &str = "evolution.v1;sites=20;body=2;facility=3;hull=4;capacity=12;maxage=13..19;survey=seeded-ledger;model=local-or-validated";
 pub const SURFACE_RULES: &str = "evolution.v2;sites=20;climate=18;organs=core,shell;multiple-generations;workshop,launcher,relay;two-trials;message-orders,delayed-freight";
+pub const INDUSTRY_RULES: &str = "evolution.v3;surface=v2;equipment-wear=12;repair-and-recycle;freight-requires-operational-stations";
 const SITE_LIMIT: usize = 20;
 const BACKGROUND: u16 = 80 * (SITE_LIMIT as u16 - 3);
 const SURFACE_MATERIAL: u16 = 60;
@@ -89,9 +90,26 @@ pub struct Planet {
     pub distance: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<Surface>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance: Option<Maintenance>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Maintenance {
+    pub wear: u8,
+    pub scrap: u16,
 }
 
 impl Planet {
+    pub const WEAR_LIMIT: u8 = 12;
+
+    pub fn operational(&self) -> bool {
+        self.maintenance
+            .as_ref()
+            .is_none_or(|m| m.wear < Self::WEAR_LIMIT)
+    }
+
     fn inhabited(&self) -> bool {
         !self.cells.is_empty() || self.surface.as_ref().is_some_and(|s| !s.bodies.is_empty())
     }
@@ -210,6 +228,24 @@ impl Context {
             .collect();
         json!({"anyOf":variants})
     }
+
+    pub fn openai_prompt(&self) -> String {
+        format!(
+            "Return the required edit inside the root edit field. {}",
+            self.prompt()
+        )
+    }
+
+    pub fn openai_schema(&self) -> Value {
+        let mut edit = self.schema();
+        for variant in edit["anyOf"].as_array_mut().unwrap() {
+            let name = variant["properties"]["trait"]["const"].take();
+            variant["properties"]["trait"] = json!({"type":"string","enum":[name]});
+            variant["properties"]["delta"]["type"] = json!("integer");
+        }
+        json!({"type":"object","properties":{"edit":edit},
+            "required":["edit"],"additionalProperties":false})
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,10 +261,20 @@ impl Proposal {
         let reply = match self.tape.provider.as_str() {
             "ollama" => gateway::receive(&self.tape, &prompt)?,
             "llama.cpp" => gateway::receive_llama(&self.tape, &prompt)?,
+            "openai" => gateway::receive_openai(&self.tape, &self.context.openai_prompt(), 1024)?,
             _ => anyhow::bail!("E_EVOLUTION_PROVIDER"),
         };
         ensure!(reply.model.len() <= 128, "E_PROVIDER_MODEL");
-        let edit: Edit = serde_json::from_str(&reply.content)?;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct OpenAiEdit {
+            edit: Edit,
+        }
+        let edit = if self.tape.provider == "openai" {
+            serde_json::from_str::<OpenAiEdit>(&reply.content)?.edit
+        } else {
+            serde_json::from_str::<Edit>(&reply.content)?
+        };
         ensure!(matches!(edit.delta, -1 | 1), "E_EVOLUTION_EDIT");
         Ok((reply.model, edit))
     }
@@ -237,6 +283,17 @@ impl Proposal {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Effect {
+    MaintenanceIntroduced,
+    DistrictOffline {
+        planet: u8,
+    },
+    EquipmentServiced {
+        planet: u8,
+        wear: u8,
+    },
+    ScrapRecycled {
+        planet: u8,
+    },
     SeasonChanged {
         planet: u8,
         season: Season,
@@ -349,6 +406,8 @@ pub enum Effect {
 pub struct Turn {
     pub proposal: Option<Proposal>,
     pub effects: Vec<Effect>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    enable_maintenance: bool,
 }
 
 impl World {
@@ -412,7 +471,13 @@ impl World {
     }
 
     pub fn rules(&self) -> &'static str {
-        if self.traffic.is_some() {
+        if self
+            .planets
+            .first()
+            .is_some_and(|p| p.maintenance.is_some())
+        {
+            INDUSTRY_RULES
+        } else if self.traffic.is_some() {
             SURFACE_RULES
         } else {
             RULES
@@ -526,6 +591,7 @@ impl World {
                 .map(|c| 2 + u64::from(c.reserve))
                 .sum::<u64>()
                 + p.surface.as_ref().map_or(0, Surface::material)
+                + p.maintenance.as_ref().map_or(0, |m| u64::from(m.scrap))
                 + p.organization
                     .as_ref()
                     .map_or(0, |o| 3 * u64::from(o.facility));
@@ -566,6 +632,13 @@ impl World {
             Ok(())
         };
         for (index, p) in self.planets.iter().enumerate() {
+            ensure!(
+                p.maintenance.is_some() == (self.rules() == INDUSTRY_RULES)
+                    && p.maintenance
+                        .as_ref()
+                        .is_none_or(|m| self.traffic.is_some() && m.wear <= Planet::WEAR_LIMIT),
+                "invalid industrial state"
+            );
             ensure!(
                 p.cells.len() <= CAPACITY
                     && p.charge <= 40
@@ -647,11 +720,21 @@ impl World {
     }
 
     pub fn plan(&self, proposal: Option<Proposal>) -> Result<Turn> {
-        Ok(self.simulate(proposal)?.1)
+        self.plan_with_industry(proposal, false)
+    }
+
+    pub(crate) fn plan_with_industry(
+        &self,
+        proposal: Option<Proposal>,
+        upgrade: bool,
+    ) -> Result<Turn> {
+        Ok(self
+            .simulate(proposal, upgrade && self.rules() == SURFACE_RULES)?
+            .1)
     }
 
     pub(crate) fn apply(&self, turn: &Turn) -> Result<Self> {
-        let (next, verified) = self.simulate(turn.proposal.clone())?;
+        let (next, verified) = self.simulate(turn.proposal.clone(), turn.enable_maintenance)?;
         ensure!(
             &verified == turn,
             "evolution event differs from verified commit"
@@ -659,7 +742,11 @@ impl World {
         Ok(next)
     }
 
-    fn simulate(&self, proposal: Option<Proposal>) -> Result<(Self, Turn)> {
+    fn simulate(
+        &self,
+        proposal: Option<Proposal>,
+        enable_maintenance: bool,
+    ) -> Result<(Self, Turn)> {
         self.validate()?;
         let mut next = self.clone();
         next.tick = next
@@ -669,6 +756,16 @@ impl World {
         ensure!(next.tick < u64::MAX / 1024, "simulation time limit");
         let t = next.tick;
         let mut effects = Vec::new();
+        if enable_maintenance {
+            ensure!(
+                self.rules() == SURFACE_RULES,
+                "invalid maintenance transition"
+            );
+            for planet in &mut next.planets {
+                planet.maintenance = Some(Maintenance::default());
+            }
+            effects.push(Effect::MaintenanceIntroduced);
+        }
         if next.pending.as_ref().is_some_and(|p| p.expires < t) {
             let expired = next.pending.take().unwrap();
             effects.push(Effect::ProposalExpired {
@@ -764,10 +861,11 @@ impl World {
                 continue;
             }
             let origin = &mut next.planets[usize::from(from)];
-            if !origin
-                .organization
-                .as_ref()
-                .is_some_and(|o| o.facility && o.archive >= 8)
+            if !origin.operational()
+                || !origin
+                    .organization
+                    .as_ref()
+                    .is_some_and(|o| o.facility && o.archive >= 8)
                 || origin.cells.len() < 4
                 || origin.stock < 4
                 || origin.charge < work
@@ -809,7 +907,14 @@ impl World {
             planetary::dispatch(traffic, &mut next.planets, t, &mut next.heat, &mut effects);
         }
         next.validate()?;
-        Ok((next, Turn { proposal, effects }))
+        Ok((
+            next,
+            Turn {
+                proposal,
+                effects,
+                enable_maintenance,
+            },
+        ))
     }
 
     fn survey(&mut self, effects: &mut Vec<Effect>) {
@@ -817,6 +922,7 @@ impl World {
         let Some(index) = (2..self.planets.len()).find(|&index| {
             let origin = &self.planets[index];
             origin.cells.len() >= 5
+                && origin.operational()
                 && origin.charge >= 4
                 && origin
                     .organization
@@ -855,6 +961,7 @@ impl World {
                 0
             };
         origin.charge -= 4;
+        let maintenance = origin.maintenance.as_ref().map(|_| Maintenance::default());
         self.heat += 4;
         self.background -= stock;
         self.planets.push(Planet {
@@ -865,6 +972,7 @@ impl World {
             star,
             galaxy,
             surface,
+            maintenance,
             ..Planet::default()
         });
         effects.push(Effect::Survey {

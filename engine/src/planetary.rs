@@ -269,7 +269,11 @@ pub fn dispatch(
         for (from, to) in [(parent, site), (site, parent)] {
             // A connected station can exchange messages. Stock decisions use only local
             // inventory and orders that have already reached this station.
-            if settlement(&planets[to]).is_none() || planets[from].charge < 4 {
+            if settlement(&planets[to]).is_none()
+                || !planets[to].operational()
+                || !planets[from].operational()
+                || planets[from].charge < 4
+            {
                 continue;
             }
             let origin = &mut planets[from];
@@ -335,8 +339,50 @@ pub fn step(
         return;
     };
     develop(p, &mut surface, site, tick, next_id, heat, effects);
+    service_equipment(p, &mut surface, site, tick, heat, effects);
     produce(p, &mut surface, site, heat, effects);
     p.surface = Some(surface);
+}
+
+fn service_equipment(
+    p: &mut Planet,
+    surface: &mut Surface,
+    site: u8,
+    tick: u64,
+    heat: &mut u64,
+    effects: &mut Vec<Effect>,
+) {
+    let (Some(m), Some(s)) = (&mut p.maintenance, &mut surface.settlement) else {
+        return;
+    };
+    if !s.workshop {
+        return;
+    }
+    let storm = surface.season == Season::Storm;
+    if m.wear < Planet::WEAR_LIMIT && (storm || tick.is_multiple_of(9)) {
+        m.wear += 1;
+        if m.wear == Planet::WEAR_LIMIT {
+            effects.push(Effect::DistrictOffline { planet: site });
+        }
+    }
+    if !storm && m.wear >= 8 && s.parts > 0 && p.charge >= 3 {
+        s.parts -= 1;
+        m.scrap += 1;
+        p.charge -= 3;
+        *heat += 3;
+        m.wear -= 6;
+        effects.push(Effect::EquipmentServiced {
+            planet: site,
+            wear: m.wear,
+        });
+    }
+    if !storm && m.scrap > 0 && (p.stock < 16 || tick.is_multiple_of(7)) && p.charge >= 2 {
+        m.scrap -= 1;
+        p.stock += 1;
+        p.charge -= 2;
+        *heat += 2;
+        effects.push(Effect::ScrapRecycled { planet: site });
+    }
 }
 
 fn develop(
@@ -483,6 +529,7 @@ fn produce(
     heat: &mut u64,
     effects: &mut Vec<Effect>,
 ) {
+    let powered_shop = p.operational();
     let Some(org) = &mut p.organization else {
         return;
     };
@@ -541,7 +588,12 @@ fn produce(
             policy,
         });
     }
-    if s.blueprint_from.is_some() && s.blueprint_trials < 2 && s.ore > 0 && p.charge >= 6 {
+    if powered_shop
+        && s.blueprint_from.is_some()
+        && s.blueprint_trials < 2
+        && s.ore > 0
+        && p.charge >= 6
+    {
         s.ore -= 1;
         p.stock += 1;
         p.charge -= 4;
@@ -552,10 +604,16 @@ fn produce(
             pass: s.blueprint_trials,
         });
     }
-    if s.ore > 0 && s.parts < PART_LIMIT && p.charge >= 4 {
+    let work = if !powered_shop {
+        5
+    } else if s.blueprint_trials == 2 {
+        2
+    } else {
+        3
+    };
+    if s.ore > 0 && s.parts < PART_LIMIT && p.charge >= if powered_shop { 4 } else { 5 } {
         s.ore -= 1;
         s.parts += 1;
-        let work = if s.blueprint_trials == 2 { 2 } else { 3 };
         p.charge -= work;
         *heat += u64::from(work);
         effects.push(Effect::PartMade { planet: site, work });
@@ -571,7 +629,7 @@ fn produce(
         p.charge -= 2;
         *heat += 2;
     }
-    if policy == Policy::Conserve {
+    if policy == Policy::Conserve || !powered_shop {
         return;
     }
     let shop_work = if s.blueprint_trials == 2 { 3 } else { 5 };

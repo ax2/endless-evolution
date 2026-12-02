@@ -60,7 +60,7 @@ $("return-live").onclick = () => {
 function modelLabel(model) {
   switch (model.state) {
     case "disabled": return "模型已停用，按自然规则演化";
-    case "unavailable": return "未发现本地模型，按自然规则演化";
+    case "unavailable": return "模型暂不可用，按自然规则演化";
     case "no_population": return "当前没有可研究的种群";
     case "awaiting_birth": return "候选已通过试验，等待携带该变体的子代出生";
     case "thinking": return model.model + " · 正在研究第 " + model.tick + " 步";
@@ -85,6 +85,7 @@ function renderSites(state) {
     $("site").options[index].hidden = card.hidden;
   });
   $("site").value = selected;
+  routeNetwork.render(state, selected, nameOf);
   const transit = [
     ...state.in_transit.map((ship) => [ship, "移民 #" + ship.cell.id]),
     ...(state.traffic ?? []).map((trip) => [trip, freightLabel(trip)]),
@@ -167,6 +168,20 @@ function renderSurface(planet) {
     ["本地试制", s.blueprint_trials + "／2"],
     ["累积收到部件", s.delivered],
   ]), works);
+  if (s.workshop && planet.maintenance) {
+    const {wear, scrap} = planet.maintenance;
+    const meter = element("meter");
+    meter.min = 0;
+    meter.max = 12;
+    meter.high = 7;
+    meter.optimum = 0;
+    meter.value = wear;
+    meter.setAttribute("aria-label", "设备磨损");
+    const reading = element("div", undefined, "wear-reading");
+    reading.append(element("span", "设备磨损 " + wear + "/12 · " + (wear >= 12 ? "停机，手工制件" : "可用")), meter,
+      element("span", "待回收废料 " + scrap));
+    settlement.append(reading);
+  }
 }
 
 function freightLabel(transfer) {
@@ -178,6 +193,10 @@ function freightLabel(transfer) {
 function describe(effect) {
   const place = nameOf(effect.planet);
   switch (effect.kind) {
+    case "maintenance_introduced": return "世界开始记录设备磨损、检修与回收";
+    case "district_offline": return place + " · 设备停机，暂停勘测、发射和新调度，在途运输继续";
+    case "equipment_serviced": return place + " · 用一份部件和 3 单位功检修，磨损降至 " + effect.wear;
+    case "scrap_recycled": return place + " · 用 2 单位功将一份废料还原为底物";
     case "birth": return place + " · #" + effect.parent + " 复制为 #" + effect.id + (effect.model_assisted ? " · 继承模型候选变体" : "");
     case "death": return place + " · #" + effect.id + " 的体物质回到栖地";
     case "organized": return place + " · #" + effect.founders.join(" 与 #") + " 发起协作组织";

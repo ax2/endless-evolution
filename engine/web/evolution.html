@@ -6,13 +6,14 @@
 <title>无尽演化</title>
 <link rel="stylesheet" href="/evolution.css">
 <script defer src="/observatory.js"></script>
+<script defer src="/network.js"></script>
 <script defer src="/evolution.js"></script>
 </head>
 <body>
 <main>
   <header class="page-head">
     <div><p class="eyebrow">ENDLESS EVOLUTION</p><h1>无尽演化</h1></div>
-    <div class="status"><span id="clock">连接世界中</span><button type="button" id="return-live" hidden>返回实时</button><a href="/bay">场景实验</a></div>
+    <div class="status"><span id="clock">连接世界中</span><button type="button" id="return-live" hidden>返回实时</button><a href="/novel">小说 · 潮源纪</a><a href="/bay">场景实验</a></div>
   </header>
   <section class="observatory" aria-labelledby="observatory-title">
     <div class="section-head">
@@ -53,6 +54,10 @@
   </section>
   <section aria-labelledby="map-title">
     <div class="section-head"><h2 id="map-title">天体与航线</h2><p id="totals"></p></div>
+    <figure class="network">
+      <div class="network-scroll"><canvas id="route-network" width="900" height="212" role="img" aria-label="根据当前提交生成的航线拓扑图"></canvas></div>
+      <figcaption class="network-legend"><span>实线 有在途记录　虚线 暂无在途记录　布局为航线拓扑</span><span class="migration">● 迁徙</span><span class="freight">● 部件货运</span><span class="signal">● 信号</span></figcaption>
+    </figure>
     <div id="map" class="map"></div>
     <p id="flight" class="flight"></p>
   </section>

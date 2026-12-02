@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>潮源纪 · 无尽演化</title>
+<link rel="stylesheet" href="/novel.css">
+<script defer src="/novel.js"></script>
+</head>
+<body>
+<main>
+  <header class="masthead">
+    <a href="/">← 返回世界观测</a>
+    <p class="kicker">无尽演化 · 星系档案</p>
+    <h1>潮源纪</h1>
+    <p>从潮源的第一代生命写到群星之间。每章取材于一段已经提交的世界历史。</p>
+  </header>
+  <div class="layout">
+    <article id="reader" class="reader" aria-labelledby="chapter-title">
+      <p id="chapter-meta" class="kicker">长篇连载</p>
+      <h2 id="chapter-title" tabindex="-1">章节档案</h2>
+      <div id="prose"><p>选择已有章节开始阅读，也可以按演化步生成新章。</p></div>
+      <details id="sources" hidden><summary>模拟史料与提交指纹</summary><p id="references"></p><p id="hashes"></p></details>
+    </article>
+    <aside aria-label="写作与设定">
+      <section aria-labelledby="write-title">
+        <h2 id="write-title">撰写章节</h2>
+        <p id="model">正在读取模型配置…</p>
+        <form id="manual">
+          <div class="fields">
+            <label>起始步<input name="first" required type="number" min="1" step="1"></label>
+            <label>结束步<input name="last" required type="number" min="1" step="1"></label>
+          </div>
+          <button id="generate" disabled>提交写作</button>
+        </form>
+        <form id="schedule">
+          <label class="checkbox"><input name="enabled" type="checkbox">开启定期连载</label>
+          <label>实际时间间隔（分钟）<input name="minutes" min="15" max="1440" type="number" step="1" value="20" required></label>
+          <button id="save-schedule" disabled>保存连载设置</button>
+          <p id="schedule-status"></p>
+        </form>
+        <p id="status" role="status" aria-live="polite"></p>
+      </section>
+      <section aria-labelledby="archive-title">
+        <h2 id="archive-title">目录</h2>
+        <button id="prologue" type="button">试读序章 · 潮线以下</button>
+        <ol id="chapters"></ol>
+        <button id="older" type="button" hidden>查看更早章节</button>
+        <button id="newest" type="button" hidden>回到最新章节</button>
+      </section>
+      <section aria-labelledby="canon-title">
+        <h2 id="canon-title">世界设定与大纲</h2>
+        <p id="world-tick"></p>
+        <dl id="world-facts"></dl>
+        <p id="setting"></p>
+        <details>
+          <summary>更新设定的近期史料</summary>
+          <ol id="canon-events"></ol>
+        </details>
+        <details>
+          <summary>全书卷目与写作准则</summary>
+          <ol id="outline"></ol>
+          <p id="style"></p>
+        </details>
+      </section>
+    </aside>
+  </div>
+</main>
+</body>
+</html>

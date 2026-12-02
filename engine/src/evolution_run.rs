@@ -1,7 +1,8 @@
+use crate::novel::Novel;
 use anyhow::{Context as _, Result, bail};
 use endless_evolution::{
     evolution::{Context, Proposal, World},
-    gateway::{self, Ollama},
+    gateway::{self, Ollama, OpenAi},
     observatory::{Observatory, Orbit, Sample},
     store::Store,
     world::State,
@@ -38,6 +39,7 @@ pub struct RunningWorld {
     active: Arc<Mutex<Option<String>>>,
     model: Arc<Mutex<ModelStatus>>,
     samples: Arc<Mutex<VecDeque<Sample>>>,
+    pub novel: Option<Novel>,
 }
 
 impl RunningWorld {
@@ -58,6 +60,13 @@ impl RunningWorld {
             Store::create_biosphere(&path)?
         };
         let initial = current(&store)?;
+        let novel = match Novel::open(directory, path.clone()) {
+            Ok(novel) => Some(novel),
+            Err(error) => {
+                eprintln!("小说档案暂不可用：{error}");
+                None
+            }
+        };
         let samples = Arc::new(Mutex::new(VecDeque::from([Sample::from_world(&initial)])));
         let history = samples.clone();
         let (send, receive) = mpsc::sync_channel(1);
@@ -73,7 +82,7 @@ impl RunningWorld {
                 let _lock = lock;
                 loop {
                     thread::sleep(cadence);
-                    match store.evolve(receive.try_recv().ok()) {
+                    match store.evolve_with_industry(receive.try_recv().ok(), true) {
                         Ok(State::Evolution(w)) if w.tick.is_multiple_of(4) => {
                             let mut history = history.lock().unwrap();
                             history.push_back(Sample::from_world(&w));
@@ -98,13 +107,14 @@ impl RunningWorld {
             let status = model.clone();
             thread::Builder::new()
                 .name("model-research".into())
-                .spawn(move || research_loop(&path, &status, send))?;
+                .spawn(move || research_loop(&path, &status, send, cadence))?;
         }
         Ok(Self {
             path,
             active,
             model,
             samples,
+            novel,
         })
     }
 
@@ -161,7 +171,16 @@ fn current(store: &Store) -> Result<World> {
     Ok(w)
 }
 
-fn research_loop(path: &Path, status: &Mutex<ModelStatus>, send: mpsc::SyncSender<Proposal>) {
+fn research_loop(
+    path: &Path,
+    status: &Mutex<ModelStatus>,
+    send: mpsc::SyncSender<Proposal>,
+    cadence: Duration,
+) {
+    let cloud = (env::var("EE_OPENAI_GAME").as_deref() == Ok("1"))
+        .then(|| OpenAi::configured("EE_GAME_MODEL", gateway::GAME_MODEL))
+        .flatten();
+    let cloud_timeout = (cadence * 120).min(Duration::from_secs(90));
     let llama = env::var_os("EE_LLAMA_PORT").is_some();
     let (port_var, model_var) = if llama {
         ("EE_LLAMA_PORT", "EE_LLAMA_MODEL")
@@ -172,7 +191,7 @@ fn research_loop(path: &Path, status: &Mutex<ModelStatus>, send: mpsc::SyncSende
         .ok()
         .map(|p| p.parse::<u16>())
         .transpose();
-    let Ok(port) = port else {
+    let Ok(port) = port.or_else(|e| if cloud.is_some() { Ok(None) } else { Err(e) }) else {
         *status.lock().unwrap() = ModelStatus::Unavailable;
         return;
     };
@@ -184,7 +203,12 @@ fn research_loop(path: &Path, status: &Mutex<ModelStatus>, send: mpsc::SyncSende
             let outcome = match world.research() {
                 None if world.awaiting_birth() => ModelStatus::AwaitingBirth,
                 None => ModelStatus::NoPopulation,
-                Some(context) => match configured.clone().or_else(|| discover(port, llama)) {
+                Some(context) => match cloud
+                    .as_ref()
+                    .map(|remote| remote.model.clone())
+                    .or_else(|| configured.clone())
+                    .or_else(|| discover(port, llama))
+                {
                     None => ModelStatus::Unavailable,
                     Some(model) => {
                         let tick = context.observed_tick;
@@ -192,7 +216,13 @@ fn research_loop(path: &Path, status: &Mutex<ModelStatus>, send: mpsc::SyncSende
                             model: model.clone(),
                             tick,
                         };
-                        match propose(&model, port, llama, context) {
+                        match propose(
+                            &model,
+                            port,
+                            llama,
+                            context,
+                            cloud.as_ref().map(|remote| (remote, cloud_timeout)),
+                        ) {
                             Ok((proposal, model)) => match send.try_send(proposal) {
                                 Ok(()) => ModelStatus::Submitted { model, tick },
                                 Err(mpsc::TrySendError::Disconnected(_)) => break,
@@ -205,14 +235,36 @@ fn research_loop(path: &Path, status: &Mutex<ModelStatus>, send: mpsc::SyncSende
             };
             *status.lock().unwrap() = outcome;
         }
-        thread::sleep(RESEARCH);
+        thread::sleep(if cloud.is_some() {
+            Duration::from_secs(120)
+        } else {
+            RESEARCH
+        });
     }
 }
 
-fn propose(model: &str, port: u16, llama: bool, context: Context) -> Result<(Proposal, String)> {
+fn propose(
+    model: &str,
+    port: u16,
+    llama: bool,
+    context: Context,
+    cloud: Option<(&OpenAi, Duration)>,
+) -> Result<(Proposal, String)> {
     let timeout = Duration::from_secs(60);
     let prompt = context.prompt();
-    let tape = if llama {
+    let tape = if let Some((remote, budget)) = cloud {
+        remote.respond(
+            &context.openai_prompt(),
+            context.openai_schema(),
+            1024,
+            if model == gateway::GAME_MODEL {
+                "none"
+            } else {
+                "low"
+            },
+            budget,
+        )?
+    } else if llama {
         gateway::llama_chat(port, model, &prompt, context.schema(), timeout)?
     } else {
         Ollama {

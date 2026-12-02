@@ -9,6 +9,7 @@ use std::{env, path::Path, time::Duration};
 mod evolution_run;
 mod lab;
 mod launcher;
+mod novel;
 mod play;
 
 const USAGE: &str = "endless-evolution <save.db> init [biosphere|evolution|ecology|regions [SEED]] | query | step | replay | propose fixed | propose live MODEL | propose recorded TAPE | audit REQUEST | tape REQUEST | event REV | candidate ID | admit ID --authorize";
