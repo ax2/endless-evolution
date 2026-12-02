@@ -20,6 +20,7 @@ const freightPhases = {request: "寻源信号", cargo: "原料", refusal: "拒�
 const holdReasons = {warehouse_full: "仓库空间不足", station_offline: "设备停机", storm: "风暴",
   insufficient_work: "可用功不足", departure_occupied: "发货时隙已占用", delivery_expired: "超过交付期限"};
 const supplyModes = {routine: "常规生产", reserve: "缺料 · 检修优先", reroute: "退运 · 改选供方"};
+const techniques = {precision: "精密加工", durability: "耐久检修"};
 
 function element(tag, content, className) {
   const node = document.createElement(tag);
@@ -75,6 +76,11 @@ $("freight-history").onclick = () => {
 };
 $("supply-history").onclick = () => {
   $("filter").value = "supply";
+  if (view) renderTimeline(view);
+  $("filter").focus();
+};
+$("industry-history").onclick = () => {
+  $("filter").value = "industry";
   if (view) renderTimeline(view);
   $("filter").focus();
 };
@@ -249,6 +255,47 @@ function renderSupply(state) {
   $("supply-sites").replaceChildren(...rows);
 }
 
+function renderIndustry(state) {
+  const signals = state.design_signals;
+  $("industry-section").hidden = !signals;
+  $("design-legend").hidden = !signals;
+  $("filter").querySelector('[value="industry"]').hidden = !signals;
+  if (!signals) {
+    if ($("filter").value === "industry") $("filter").value = "milestones";
+    return;
+  }
+  let trials = 0;
+  let adopted = 0;
+  const rows = [];
+  for (const [site, planet] of state.planets.entries()) {
+    const lab = planet.lab;
+    if (!lab) continue;
+    const {active, trial, notes} = lab;
+    if (!active && !trial && notes.every((source) => source == null)) continue;
+    if (active) adopted++;
+    if (trial) trials++;
+    const location = element("td", nameOf(site));
+    location.append(element("small", planet.galaxy ? "彼岸星系" : "初星系"));
+    const practice = element("td", techniques[active] ?? "常规工艺");
+    if (active) practice.append(element("small", "第 " + lab.adopted + " 步启用"));
+    const research = element("td", trial ? techniques[trial.technique] + " · 已完成 " +
+      trial.completed + "／" + trial.required + " 次对照试验" : "观察生产与检修");
+    if (trial) research.append(element("small", trial.source == null ? "本地试验 · 占用 1 份样件" :
+      "复验来自" + nameOf(trial.source) + "的工艺 · 占用 1 份样件"));
+    for (const [index, technique] of Object.keys(techniques).entries()) {
+      if (notes[index] != null) research.append(element("small", techniques[technique] + "记录来自" + nameOf(notes[index])));
+    }
+    const row = element("tr");
+    row.append(location, practice, research);
+    rows.push(row);
+  }
+  $("industry-summary").textContent = adopted + " 座聚落采用新工艺 · " + trials + " 项在研 · " + signals.length + " 条在途工艺记录";
+  $("industry-empty").hidden = rows.length > 0;
+  $("industry-sites").replaceChildren(...rows);
+  $("design-signals").replaceChildren(...signals.map(({from,to,technique,arrives}) =>
+    element("li", nameOf(from) + " → " + nameOf(to) + " · " + techniques[technique] + " · 第 " + arrives + " 步抵达")));
+}
+
 function renderRecovery(state) {
   const enabled = !!state.planets[0].recovery;
   $("recovery-section").hidden = !enabled;
@@ -403,6 +450,22 @@ function freightLabel(transfer) {
 function describe(effect) {
   const place = nameOf(effect.planet);
   switch (effect.kind) {
+    case "industry_learning_introduced": return "聚落开始根据本地生产与检修记录开展工艺试验";
+    case "industry_trial_started": return place + " · " + (effect.source == null ? "启动试验" : "复验来自" + nameOf(effect.source) + "的记录")
+      + " · " + techniques[effect.technique] + " · 近期生产 " + effect.parts + " 份部件、检修 " + effect.servicing + " 次";
+    case "industry_benchmark": {
+      const r = effect.result;
+      const unit = effect.technique === "precision" ? " 份部件" : " 点磨损恢复";
+      return place + " · " + techniques[effect.technique] + " · 第 " + effect.pass + " 次对照 · 常规 " +
+        r.baseline_work + " 功／" + r.baseline_yield + unit + " · 候选 " + r.candidate_work + " 功／" + r.candidate_yield + unit;
+    }
+    case "industry_adopted": return place + " · 投入使用" + techniques[effect.technique]
+      + (effect.source == null ? "" : " · 已复验" + nameOf(effect.source) + "的记录");
+    case "industry_trial_stopped": return place + " · " + techniques[effect.technique] + "试验超时，样件转为废料";
+    case "industry_design_sent": return nameOf(effect.signal.from) + " → " + nameOf(effect.signal.to) + " · 发出"
+      + techniques[effect.signal.technique] + "记录 · 耗功 " + effect.work + " · 第 " + effect.signal.arrives + " 步抵达";
+    case "industry_design_received": return nameOf(effect.signal.to) + " · 收到" + nameOf(effect.signal.from)
+      + "的" + techniques[effect.signal.technique] + "记录";
     case "supply_planning_introduced": return "聚落启用库存监测与补给调整";
     case "supply_plan_changed": return place + " · " + supplyModes[effect.mode]
       + " · " + effect.ore + " 原料／" + effect.service_parts + " 部件／" + effect.substrate + " 底物"
@@ -441,7 +504,9 @@ function describe(effect) {
     case "relief_used": return place + " · 使用来自" + nameOf(effect.petition.donor) + "的互助部件，磨损降至 " + effect.wear;
     case "maintenance_introduced": return "世界开始记录设备磨损、检修与回收";
     case "district_offline": return place + " · 设备停机，暂停勘测、发射及常规新调度，在途运输继续";
-    case "equipment_serviced": return place + " · 用一份部件和 3 单位功检修，磨损降至 " + effect.wear;
+    case "equipment_serviced": return place + " · 用一份部件和 " +
+      (effect.technique ? "4 单位功执行耐久检修" : "3 单位功检修") + "，磨损降至 " + effect.wear;
+    case "part_made": return place + " · " + (effect.technique ? "精密加工" : "加工") + "一份部件，耗功 " + effect.work;
     case "scrap_recycled": return place + " · 用 2 单位功将一份废料还原为底物";
     case "birth": return place + " · #" + effect.parent + " 复制为 #" + effect.id + (effect.model_assisted ? " · 继承模型候选变体" : "");
     case "death": return place + " · #" + effect.id + " 的体物质回到栖地";
@@ -480,13 +545,16 @@ function renderTimeline(data) {
   const filter = $("filter").value;
   const events = filter === "milestones" ? data.milestones : data.timeline;
   const related = (effect) => [effect.planet, effect.from, effect.to, effect.transfer?.from, effect.transfer?.to,
-    effect.petition?.requester, effect.petition?.donor, effect.buyer, effect.supplier, ...(effect.route ?? [])];
+    effect.signal?.from, effect.signal?.to, effect.petition?.requester, effect.petition?.donor,
+    effect.buyer, effect.supplier, ...(effect.route ?? [])];
   const rows = events.filter(({effect}) => {
     if (filter === "site") return related(effect).includes(selected);
-    if (filter === "traffic") return effect.shipment !== undefined || ["transfer_sent", "transfer_arrived", "departure", "arrival"].includes(effect.kind);
+    if (filter === "traffic") return effect.shipment !== undefined || !!effect.signal ||
+      ["transfer_sent", "transfer_arrived", "departure", "arrival"].includes(effect.kind);
     if (filter === "logistics") return effect.kind === "logistics_introduced" ||
       effect.kind === "freight_returns_introduced" || effect.shipment !== undefined;
     if (filter === "supply") return effect.kind.startsWith("supply_");
+    if (filter === "industry") return effect.kind.startsWith("industry_") || !!effect.technique;
     if (filter === "relief") return effect.kind.startsWith("relief_") || !!effect.transfer?.petition;
     if (filter === "recovery") return effect.kind.startsWith("recovery_") || effect.kind === "launchpad_rebuilt";
     return true;
@@ -505,7 +573,7 @@ function renderTimeline(data) {
       continue;
     }
     const node = element("li");
-    const destination = effect.planet ?? effect.to ?? effect.transfer?.to ?? effect.buyer ?? effect.route?.[0];
+    const destination = effect.planet ?? effect.to ?? effect.signal?.to ?? effect.transfer?.to ?? effect.buyer ?? effect.route?.[0];
     const message = element(destination === undefined ? "span" : "button", describe(effect));
     if (destination !== undefined) {
       message.type = "button";
@@ -548,6 +616,7 @@ function render(data, force = false) {
     renderSites(state);
     renderFreight(state, data.freight);
     renderSupply(state);
+    renderIndustry(state);
     renderTimeline(data);
     void observatory.select(data, selected, nameOf(selected));
   }

@@ -2,6 +2,7 @@
 use crate::{
     ecology,
     gateway::{self, Tape},
+    industry::{self, Benchmark, DesignSignal, Technique, WorkshopLab},
     logistics::{FreightPhase, HoldReason, Logistics},
     planetary::{self, Policy, Season, Surface, Transfer},
     recovery::{Recovery, RecoverySource, RecoveryStage},
@@ -25,6 +26,8 @@ pub const LOGISTICS_RULES: &str =
 pub const RETURN_RULES: &str = "evolution.v7;logistics=v6;ore-dock-timeout=24;delivery-margin=6;reverse-custody;manual-return-work=4";
 pub const SUPPLY_RULES: &str =
     "evolution.v8;returns=v7;local-stock-hysteresis;delayed-return-reports;adaptive-procurement";
+pub const LEARNING_RULES: &str =
+    "evolution.v9;supply=v8;local-workshop-selection;paid-bench-trials;delayed-design-exchange";
 const SITE_LIMIT: usize = 20;
 const BACKGROUND: u16 = 80 * (SITE_LIMIT as u16 - 3);
 const SURFACE_MATERIAL: u16 = 60;
@@ -109,6 +112,8 @@ pub struct Planet {
     pub council: Option<Council>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<Recovery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lab: Option<WorkshopLab>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +172,8 @@ pub struct World {
     pub traffic: Option<Vec<Transfer>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logistics: Option<Logistics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_signals: Option<Vec<DesignSignal>>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -302,6 +309,39 @@ impl Proposal {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Effect {
+    IndustryLearningIntroduced,
+    IndustryTrialStarted {
+        planet: u8,
+        technique: Technique,
+        source: Option<u8>,
+        parts: u8,
+        servicing: u8,
+        required: u8,
+        work: u16,
+    },
+    IndustryTrialStopped {
+        planet: u8,
+        technique: Technique,
+    },
+    IndustryBenchmark {
+        planet: u8,
+        technique: Technique,
+        pass: u8,
+        result: Benchmark,
+    },
+    IndustryAdopted {
+        planet: u8,
+        previous: Option<Technique>,
+        technique: Technique,
+        source: Option<u8>,
+    },
+    IndustryDesignSent {
+        signal: DesignSignal,
+        work: u16,
+    },
+    IndustryDesignReceived {
+        signal: DesignSignal,
+    },
     SupplyPlanningIntroduced,
     SupplyPlanChanged {
         planet: u8,
@@ -437,6 +477,8 @@ pub enum Effect {
     EquipmentServiced {
         planet: u8,
         wear: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        technique: Option<Technique>,
     },
     ScrapRecycled {
         planet: u8,
@@ -482,6 +524,8 @@ pub enum Effect {
     PartMade {
         planet: u8,
         work: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        technique: Option<Technique>,
     },
     WorkshopBuilt {
         planet: u8,
@@ -565,6 +609,8 @@ pub struct Turn {
     enable_returns: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     enable_supply: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    enable_learning: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -583,6 +629,7 @@ enum Migration {
     Logistics,
     FreightReturns,
     Supply,
+    Learning,
 }
 
 impl World {
@@ -632,6 +679,7 @@ impl World {
             pending: None,
             traffic: None,
             logistics: None,
+            design_signals: None,
         }
     }
 
@@ -647,7 +695,9 @@ impl World {
     }
 
     pub fn rules(&self) -> &'static str {
-        if let Some(logistics) = &self.logistics {
+        if self.design_signals.is_some() {
+            LEARNING_RULES
+        } else if let Some(logistics) = &self.logistics {
             if logistics.supply_enabled {
                 SUPPLY_RULES
             } else if logistics.returns_enabled {
@@ -782,6 +832,7 @@ impl World {
                 + p.maintenance.as_ref().map_or(0, |m| u64::from(m.scrap))
                 + p.council.as_ref().map_or(0, Council::material)
                 + p.recovery.as_ref().map_or(0, Recovery::material)
+                + p.lab.as_ref().map_or(0, WorkshopLab::material)
                 + p.organization
                     .as_ref()
                     .map_or(0, |o| 3 * u64::from(o.facility));
@@ -830,6 +881,11 @@ impl World {
         let recovery_enabled = rules == RECOVERY_RULES || self.logistics.is_some();
         let relief_enabled = rules == RELIEF_RULES || recovery_enabled;
         let maintenance_enabled = rules == INDUSTRY_RULES || relief_enabled;
+        let learning = self.design_signals.is_some();
+        ensure!(
+            !learning || self.logistics.as_ref().is_some_and(|l| l.supply_enabled),
+            "learning before adaptive supply"
+        );
         for (index, p) in self.planets.iter().enumerate() {
             ensure!(
                 p.maintenance.is_some() == maintenance_enabled
@@ -842,6 +898,13 @@ impl World {
             );
             if let Some(recovery) = &p.recovery {
                 recovery.validate(p, self.tick)?;
+            }
+            if let Some(lab) = &p.lab {
+                ensure!(
+                    learning && planetary::settlement(p).is_some_and(|s| s.relay && s.workshop),
+                    "research without a workshop relay"
+                );
+                lab.validate(index, &self.planets, self.tick)?;
             }
             ensure!(
                 p.cells.len() <= CAPACITY
@@ -922,6 +985,9 @@ impl World {
         if let Some(logistics) = &self.logistics {
             logistics.validate(&self.planets, self.tick)?;
         }
+        if let Some(signals) = &self.design_signals {
+            industry::validate_signals(signals, &self.planets, self.tick)?;
+        }
         let ledger = self.ledger();
         ensure!(
             ledger.material() == ledger.expected_material,
@@ -950,6 +1016,7 @@ impl World {
             (RECOVERY_RULES, RuleUpgrade::Latest) => Migration::Logistics,
             (LOGISTICS_RULES, RuleUpgrade::Latest) => Migration::FreightReturns,
             (RETURN_RULES, RuleUpgrade::Latest) => Migration::Supply,
+            (SUPPLY_RULES, RuleUpgrade::Latest) => Migration::Learning,
             _ => Migration::None,
         };
         Ok(self.simulate(proposal, migration)?.1)
@@ -963,14 +1030,16 @@ impl World {
             turn.enable_logistics,
             turn.enable_returns,
             turn.enable_supply,
+            turn.enable_learning,
         ) {
-            (false, false, false, false, false, false) => Migration::None,
-            (true, false, false, false, false, false) => Migration::Maintenance,
-            (false, true, false, false, false, false) => Migration::Relief,
-            (false, false, true, false, false, false) => Migration::Recovery,
-            (false, false, false, true, false, false) => Migration::Logistics,
-            (false, false, false, false, true, false) => Migration::FreightReturns,
-            (false, false, false, false, false, true) => Migration::Supply,
+            (false, false, false, false, false, false, false) => Migration::None,
+            (true, false, false, false, false, false, false) => Migration::Maintenance,
+            (false, true, false, false, false, false, false) => Migration::Relief,
+            (false, false, true, false, false, false, false) => Migration::Recovery,
+            (false, false, false, true, false, false, false) => Migration::Logistics,
+            (false, false, false, false, true, false, false) => Migration::FreightReturns,
+            (false, false, false, false, false, true, false) => Migration::Supply,
+            (false, false, false, false, false, false, true) => Migration::Learning,
             _ => anyhow::bail!("conflicting evolution migrations"),
         };
         let (next, verified) = self.simulate(turn.proposal.clone(), migration)?;
@@ -1042,6 +1111,14 @@ impl World {
             next.logistics.as_mut().unwrap().supply_enabled = true;
             effects.push(Effect::SupplyPlanningIntroduced);
         }
+        if matches!(migration, Migration::Learning) {
+            ensure!(
+                self.rules() == SUPPLY_RULES,
+                "invalid industrial learning transition"
+            );
+            next.design_signals = Some(Vec::new());
+            effects.push(Effect::IndustryLearningIntroduced);
+        }
         if next.pending.as_ref().is_some_and(|p| p.expires < t) {
             let expired = next.pending.take().unwrap();
             effects.push(Effect::ProposalExpired {
@@ -1090,6 +1167,9 @@ impl World {
         if let Some(traffic) = &mut next.traffic {
             planetary::arrive(traffic, &mut next.planets, t, &mut effects);
         }
+        if let Some(signals) = &mut next.design_signals {
+            industry::receive(signals, &mut next.planets, t, &mut effects);
+        }
         for (i, p) in next.planets.iter_mut().enumerate() {
             let solar = if let Some(surface) = &mut p.surface {
                 let season = Season::at(t, i as u8);
@@ -1124,6 +1204,7 @@ impl World {
                 .map_or(SupplyMode::Routine, |network| {
                     network.observe_supply(i, p, t, &mut effects)
                 });
+            let industrial_events = effects.len();
             planetary::step(
                 p,
                 i as u8,
@@ -1133,6 +1214,16 @@ impl World {
                 &mut next.heat,
                 &mut effects,
             );
+            if next.design_signals.is_some() {
+                industry::observe(
+                    p,
+                    i as u8,
+                    t,
+                    industrial_events,
+                    &mut next.heat,
+                    &mut effects,
+                );
+            }
         }
         next.survey(&mut effects);
         for to in 1..next.planets.len() {
@@ -1202,6 +1293,9 @@ impl World {
         if let Some(logistics) = &mut next.logistics {
             logistics.step(&mut next.planets, t, &mut next.heat, &mut effects);
         }
+        if let Some(signals) = &mut next.design_signals {
+            industry::share(signals, &mut next.planets, t, &mut next.heat, &mut effects);
+        }
         next.validate()?;
         Ok((
             next,
@@ -1214,6 +1308,7 @@ impl World {
                 enable_logistics: matches!(migration, Migration::Logistics),
                 enable_returns: matches!(migration, Migration::FreightReturns),
                 enable_supply: matches!(migration, Migration::Supply),
+                enable_learning: matches!(migration, Migration::Learning),
             },
         ))
     }

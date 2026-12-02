@@ -4,7 +4,7 @@ const routeNetwork = (() => {
   const canvas = document.getElementById("route-network");
   const context = canvas.getContext("2d");
   const color = { migration: "#8ddec2", freight: "#f8c785", signal: "#aab6ff", relief: "#eca6a9",
-    ore: "#81d8f5", returned: "#f5a47d" };
+    ore: "#81d8f5", returned: "#f5a47d", design: "#dec0fa" };
   const nodeColor = ["#8ddec2", "#aab6ff"];
 
   function freightLeg(job) {
@@ -54,6 +54,7 @@ const routeNetwork = (() => {
       ...state.in_transit.map((trip) => [trip, "migration"]),
       ...(state.traffic ?? []).map((trip) => [trip, trip.petition ? "relief" : trip.units ? "freight" : "signal"]),
       ...(state.logistics?.shipments ?? []).map(freightLeg).filter(Boolean).map((leg) => [leg, "ore"]),
+      ...(state.design_signals ?? []).map((signal) => [signal, "design"]),
     ];
     for (let i = 1; i < planets.length; i++) {
       const p = planets[i];

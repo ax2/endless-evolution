@@ -451,7 +451,10 @@ impl Store {
                             | evolution::Effect::SeasonChanged { .. }
                             | evolution::Effect::BodyRepaired { .. }
                             | evolution::Effect::BodyWeathered { .. }
-                            | evolution::Effect::PartMade { .. }
+                            | evolution::Effect::PartMade {
+                                technique: None,
+                                ..
+                            }
                             | evolution::Effect::PolicyChanged { .. }
                     )
                 {
@@ -531,6 +534,7 @@ impl Store {
                                     "parts_produced":r.produced,"launchpads_dismantled":r.dismantled})),
                                 "ore_received":w.logistics.as_ref().map(|freight|freight.stations[id].received),
                                 "ore_returned":w.logistics.as_ref().map(|freight|freight.stations[id].returned),
+                                "workshop_research":p.lab,
                                 "supply_plan":w.logistics.as_ref().filter(|freight|freight.supply_enabled).map(|freight|&freight.stations[id].supply)})).collect::<Vec<_>>()});
                     }
                 }
@@ -973,6 +977,7 @@ fn decode_state(text: &str, rules: &str) -> Result<State> {
         evolution::LOGISTICS_RULES,
         evolution::RETURN_RULES,
         evolution::SUPPLY_RULES,
+        evolution::LEARNING_RULES,
     ]
     .iter()
     .any(|known| rules == hash(known))
@@ -1033,6 +1038,7 @@ fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Resu
             | evolution::LOGISTICS_RULES
             | evolution::RETURN_RULES
             | evolution::SUPPLY_RULES
+            | evolution::LEARNING_RULES
     ) {
         let Delta::Evolution { turn } = delta else {
             bail!("unexpected biosphere event")
@@ -1056,6 +1062,7 @@ fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Resu
                     | evolution::LOGISTICS_RULES
                     | evolution::RETURN_RULES
                     | evolution::SUPPLY_RULES
+                    | evolution::LEARNING_RULES
             ) && after.revision().is_multiple_of(256))
         {
             tx.execute(
@@ -1072,6 +1079,29 @@ fn milestone_key(effect: &evolution::Effect) -> Option<(u8, &'static str)> {
     use crate::recovery::RecoverySource;
     use evolution::Effect::*;
     Some(match effect {
+        IndustryLearningIntroduced => (0, "industry_learning"),
+        IndustryTrialStarted { planet, .. } => (*planet, "industry_trial_started"),
+        IndustryTrialStopped { planet, .. } => (*planet, "industry_trial_stopped"),
+        IndustryBenchmark {
+            planet, technique, ..
+        } => (
+            *planet,
+            match technique {
+                crate::industry::Technique::Precision => "precision_benchmark",
+                crate::industry::Technique::Durability => "durability_benchmark",
+            },
+        ),
+        IndustryAdopted {
+            planet, technique, ..
+        } => (
+            *planet,
+            match technique {
+                crate::industry::Technique::Precision => "precision_adopted",
+                crate::industry::Technique::Durability => "durability_adopted",
+            },
+        ),
+        IndustryDesignSent { signal, .. } => (signal.from, "industry_design_sent"),
+        IndustryDesignReceived { signal } => (signal.to, "industry_design_received"),
         SupplyPlanningIntroduced => (0, "supply_planning"),
         SupplyPlanChanged { planet, mode, .. } => (
             *planet,
@@ -1138,7 +1168,17 @@ fn milestone_key(effect: &evolution::Effect) -> Option<(u8, &'static str)> {
         ReliefUsed { planet, .. } => (*planet, "relief_used"),
         MaintenanceIntroduced => (0, "maintenance"),
         DistrictOffline { planet } => (*planet, "equipment_offline"),
+        EquipmentServiced {
+            planet,
+            technique: Some(_),
+            ..
+        } => (*planet, "durability_used"),
         EquipmentServiced { planet, .. } => (*planet, "equipment_serviced"),
+        PartMade {
+            planet,
+            technique: Some(_),
+            ..
+        } => (*planet, "precision_used"),
         ScrapRecycled { planet } => (*planet, "scrap_recycled"),
         Organized { planet, .. } => (*planet, "organization"),
         BodyFormed { planet, .. } => (*planet, "body"),

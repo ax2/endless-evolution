@@ -51,7 +51,7 @@ button, select { font: inherit; }
 .relief-flow li { background: #1c2335; padding: 7px; border-radius: 5px; }
 .relief-flow span { display: block; color: #eca6a9; font-size: 1.25rem; font-variant-numeric: tabular-nums; }
 .relief-flow small { color: var(--muted); display: block; }
-#relief-history, #recovery-history, #freight-history, #supply-history { background: #151f2d; color: var(--accent); border: 1px solid var(--line); border-radius: 5px; padding: 3px 8px; cursor: pointer; }
+#relief-history, #recovery-history, #freight-history, #supply-history, #industry-history { background: #151f2d; color: var(--accent); border: 1px solid var(--line); border-radius: 5px; padding: 3px 8px; cursor: pointer; }
 #ore-legend, .freight-totals span { color: #81d8f5; }
 .freight-totals { grid-template-columns: repeat(auto-fit,minmax(108px,1fr)); }
 #ore-return-legend, .freight-totals #ore-returned { color: #f5a47d; }
@@ -62,6 +62,10 @@ button, select { font: inherit; }
 #supply-summary { margin: 8px 0 10px; }
 #supply-sites [data-mode="reserve"] { color: #f8c785; }
 #supply-sites [data-mode="reroute"] { color: #81d8f5; }
+#industry-summary { margin: 8px 0 10px; }
+#design-legend, #design-signals { color: #dec0fa; }
+#design-signals { padding-left: 22px; }
+#design-signals:empty { display: none; }
 @media (max-width: 550px) { .freight-totals { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 .recovery-stages { list-style: none; display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 6px; padding: 0; margin: 12px 0 2px; }
 .recovery-stages li { padding: 5px 3px; text-align: center; color: var(--muted); background: #182537; border: 1px solid var(--line); border-radius: 4px; font-size: .82rem; }

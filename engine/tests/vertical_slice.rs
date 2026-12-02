@@ -144,10 +144,10 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
     std::thread::sleep(Duration::from_millis(2100));
     assert!(clock()? > before);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while read("api/novel")?["setting"]["rules"] != "evolution.v8" {
+    while read("api/novel")?["setting"]["rules"] != "evolution.v9" {
         assert!(
             std::time::Instant::now() < deadline,
-            "logistics migration did not commit"
+            "workshop learning migration did not commit"
         );
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -158,6 +158,10 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
         true
     );
     assert!(portable.join("saves/biosphere.db").is_file());
+    assert_eq!(
+        read("api/evolution")?["state"]["design_signals"],
+        serde_json::json!([])
+    );
     let bay = agent
         .get(format!("{url}bay"))
         .call()?
@@ -303,8 +307,8 @@ fn surface_model_trial_binds_environment_and_ancestry() -> Result<()> {
 #[test]
 fn biosphere_migrates_at_committed_ticks_and_replays_all_surface_rules() -> Result<()> {
     use endless_evolution::evolution::{
-        INDUSTRY_RULES, LOGISTICS_RULES, RECOVERY_RULES, RELIEF_RULES, RETURN_RULES, SUPPLY_RULES,
-        SURFACE_RULES,
+        INDUSTRY_RULES, LEARNING_RULES, LOGISTICS_RULES, RECOVERY_RULES, RELIEF_RULES,
+        RETURN_RULES, SUPPLY_RULES, SURFACE_RULES,
     };
     let save = Save::new();
     let path = save.db();
@@ -393,7 +397,7 @@ fn biosphere_migrates_at_committed_ticks_and_replays_all_surface_rules() -> Resu
     assert_eq!(store.event(2825)?["before"], before_supply.digest());
     assert_eq!(store.evolution_frame(2825)?.unwrap(), planned);
     for _ in 0..360 {
-        store.evolve_latest(None)?;
+        store.evolve(None)?;
     }
     let evidence = store.novel_evidence(2825, 3185)?;
     assert_eq!(evidence["counts"]["supply_planning_introduced"], 1);
@@ -403,6 +407,27 @@ fn biosphere_migrates_at_committed_ticks_and_replays_all_surface_rules() -> Resu
             .unwrap_or(0)
             > 0
     );
+    let before_learning = store.current()?;
+    let learning = store.evolve_latest(None)?;
+    assert_eq!(learning.rules(), LEARNING_RULES);
+    assert_eq!(store.event(3186)?["before"], before_learning.digest());
+    assert_eq!(store.evolution_frame(3186)?.unwrap(), learning);
+    for _ in 0..360 {
+        store.evolve_latest(None)?;
+    }
+    let evidence = store.novel_evidence(3186, 3546)?;
+    assert_eq!(evidence["counts"]["industry_learning_introduced"], 1);
+    for kind in [
+        "industry_trial_started",
+        "industry_benchmark",
+        "industry_adopted",
+        "industry_design_received",
+    ] {
+        assert!(
+            evidence["counts"][kind].as_u64().unwrap_or(0) > 0,
+            "missing {kind}"
+        );
+    }
     drop(store);
     let mut store = Store::open(&path, true)?;
     assert_eq!(store.recover()?.digest(), store.current()?.digest());

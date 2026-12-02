@@ -152,6 +152,7 @@ impl Novel {
             "returned_ore":freight.as_ref().map_or(0,|f|f.returned),
             "supply_adjusting":state.logistics.as_ref().map_or(0, |network| network.stations.iter()
                 .filter(|station| station.supply.mode.restricted() || station.return_notice.is_some()).count()),
+            "industry_adopting":state.planets.iter().filter(|p| p.lab.as_ref().is_some_and(|lab| lab.active.is_some())).count(),
             "colonies":state.planets.iter().filter(|p|!p.cells.is_empty() || p.surface.as_ref().is_some_and(|s|!s.bodies.is_empty())).count(),
             "rules":state.rules().split(';').next(),
             "latest":milestones.into_iter().take(6).collect::<Vec<_>>()

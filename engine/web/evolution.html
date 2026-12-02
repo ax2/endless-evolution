@@ -56,7 +56,7 @@
     <div class="section-head"><h2 id="map-title">天体与航线</h2><p id="totals"></p></div>
     <figure class="network">
       <div class="network-scroll"><canvas id="route-network" width="900" height="212" role="img" aria-label="根据当前提交生成的航线拓扑图"></canvas></div>
-      <figcaption class="network-legend"><span>实线 有在途记录　虚线 暂无在途记录　布局为航线拓扑</span><span class="migration">● 迁徙</span><span class="freight">● 部件货运</span><span class="signal">● 信号</span><span class="relief-freight" id="relief-legend" hidden>◆ 协定补给　◇ 协定信号</span><span id="ore-legend" hidden>■ 原料运输　□ 原料申请与回执</span><span id="ore-return-legend" hidden>■ 原料退运</span></figcaption>
+      <figcaption class="network-legend"><span>实线 有在途记录　虚线 暂无在途记录　布局为航线拓扑</span><span class="migration">● 迁徙</span><span class="freight">● 部件货运</span><span class="signal">● 信号</span><span class="relief-freight" id="relief-legend" hidden>◆ 协定补给　◇ 协定信号</span><span id="ore-legend" hidden>■ 原料运输　□ 原料申请与回执</span><span id="ore-return-legend" hidden>■ 原料退运</span><span id="design-legend" hidden>● 工艺记录</span></figcaption>
     </figure>
     <div id="map" class="map"></div>
     <p id="flight" class="flight"></p>
@@ -81,6 +81,22 @@
       <p>缺料聚落在已登记的中继站之间轮换寻源。供应站收到申请后才查看自己的底物和功。备料一次提取两份，至少留四份当地底物；等待 36 步仍无法备料时发回拒绝信号。</p>
       <p>信号每段走半程，向上取整。货物每段走完整航程，抵达后由中继站暂存，最快下一步才能转发。风暴与设备停机暂停发货；买方仓库有空位时才能入库。</p>
       <p id="ore-return-rules" hidden>原料在同站暂存满 24 步且仍受阻，或超过最早可交付时间加 6 步的期限后，将从停靠站沿走过的航段退回。停机站应急发货额外消耗 4 单位功，风暴期间仍需等待。供应站收回底物时结单。</p>
+    </details>
+  </section>
+  <section id="industry-section" class="freight-section" aria-labelledby="industry-title" hidden>
+    <div class="section-head"><h2 id="industry-title">自主工艺演进</h2><button type="button" id="industry-history">查看工艺记录 ↓</button></div>
+    <p id="industry-summary" class="observation-note"></p>
+    <div class="freight-table">
+      <table aria-label="自主试验和采用工艺的聚落">
+        <thead><tr><th scope="col">聚落</th><th scope="col">当前工艺</th><th scope="col">试验与外地记录</th></tr></thead>
+        <tbody id="industry-sites"></tbody>
+      </table>
+      <p id="industry-empty" class="empty" hidden>具备中继能力的工坊开始积累生产和检修数据后，会自行启动试验。</p>
+    </div>
+    <ul id="design-signals" aria-label="在途工艺记录"></ul>
+    <details class="sources"><summary>试验如何影响生产</summary>
+      <p>工坊每 24 步评估本地部件产量和检修次数。试验占用一份真实部件作为样件，按对照与候选工艺消耗可用功，通过后才投入生产。外地记录能减少重复试验，接收方仍须在本地复验。风暴或停机会暂停试验，48 步未完成时样件转为废料。</p>
+      <p>精密加工让每份部件少消耗 1 功。耐久检修每次多消耗 1 功，但同一份备件可恢复 8 点磨损，常规检修恢复 6 点。可用功不足时，仍可按常规方式检修。</p>
     </details>
   </section>
   <section id="supply-section" class="freight-section" aria-labelledby="supply-title" hidden>
@@ -174,7 +190,7 @@
       <div id="lineages"></div>
     </section>
     <section aria-labelledby="timeline-title">
-      <div class="section-head"><h2 id="timeline-title">演化记录</h2><select id="filter" aria-label="筛选演化记录"><option value="milestones">大事记</option><option value="site">当前天体</option><option value="traffic">星际交割</option><option value="logistics">原料转运</option><option value="supply" hidden>生产与补给</option><option value="relief">互助协定</option><option value="recovery">复产工序</option><option value="all">近期全部</option></select></div>
+      <div class="section-head"><h2 id="timeline-title">演化记录</h2><select id="filter" aria-label="筛选演化记录"><option value="milestones">大事记</option><option value="site">当前天体</option><option value="traffic">星际交割</option><option value="logistics">原料转运</option><option value="industry" hidden>工艺演进</option><option value="supply" hidden>生产与补给</option><option value="relief">互助协定</option><option value="recovery">复产工序</option><option value="all">近期全部</option></select></div>
       <p class="history-tools"><button type="button" id="genesis">查看创始时刻</button><span id="history-status" role="status"></span></p>
       <ol id="timeline" class="timeline"></ol>
     </section>

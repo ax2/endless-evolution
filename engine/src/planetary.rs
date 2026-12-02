@@ -1,6 +1,7 @@
 //! Fictional multicellular development and settlement economies on a shared world ledger.
 use crate::{
     evolution::{Cell, Effect, Planet},
+    industry::{self, Technique},
     logistics::Logistics,
     recovery,
     relief::{self, Petition},
@@ -399,6 +400,12 @@ fn service_equipment(
     heat: &mut u64,
     effects: &mut Vec<Effect>,
 ) {
+    let durability = p
+        .lab
+        .as_ref()
+        .and_then(|lab| lab.active)
+        .filter(|&technique| technique == Technique::Durability && p.charge >= 4);
+    let (work, restored) = industry::service_recipe(durability);
     let (Some(m), Some(s)) = (&mut p.maintenance, &mut surface.settlement) else {
         return;
     };
@@ -413,18 +420,19 @@ fn service_equipment(
         }
     }
     let has_relief = p.council.as_ref().is_some_and(|c| c.reserve.is_some());
-    if !storm && m.wear >= 8 && (has_relief || s.parts > 0) && p.charge >= 3 {
+    if !storm && m.wear >= 8 && (has_relief || s.parts > 0) && p.charge >= work {
         let supplied = p.council.as_mut().and_then(relief::Council::use_part);
         if supplied.is_none() {
             s.parts -= 1;
         }
         m.scrap += 1;
-        p.charge -= 3;
-        *heat += 3;
-        m.wear -= 6;
+        p.charge -= work;
+        *heat += u64::from(work);
+        m.wear -= restored;
         effects.push(Effect::EquipmentServiced {
             planet: site,
             wear: m.wear,
+            technique: durability,
         });
         if let Some(petition) = supplied {
             effects.push(Effect::ReliefUsed {
@@ -674,12 +682,15 @@ fn produce(
             pass: s.blueprint_trials,
         });
     }
-    let work = if !powered_shop {
-        5
-    } else if s.blueprint_trials == 2 {
-        2
+    let technique = p
+        .lab
+        .as_ref()
+        .and_then(|lab| lab.active)
+        .filter(|&technique| powered_shop && technique == Technique::Precision);
+    let work = if powered_shop {
+        industry::fabrication_work(s.blueprint_trials == 2, technique)
     } else {
-        3
+        5
     };
     if s.ore > 0
         && s.parts < PART_LIMIT
@@ -690,7 +701,11 @@ fn produce(
         s.parts += 1;
         p.charge -= work;
         *heat += u64::from(work);
-        effects.push(Effect::PartMade { planet: site, work });
+        effects.push(Effect::PartMade {
+            planet: site,
+            work,
+            technique,
+        });
     }
     let (stock_floor, ore_target, extraction_work, can_extract) = if priority {
         (6, 2, 3, powered_shop && surface.season != Season::Storm)
