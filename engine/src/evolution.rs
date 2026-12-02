@@ -6,6 +6,7 @@ use crate::{
     planetary::{self, Policy, Season, Surface, Transfer},
     recovery::{Recovery, RecoverySource, RecoveryStage},
     relief::{self, Council, Petition, ReliefDecision},
+    supply::{ReturnReport, SupplyMode},
     world::hash,
 };
 use anyhow::{Result, ensure};
@@ -22,6 +23,8 @@ pub const RECOVERY_RULES: &str =
 pub const LOGISTICS_RULES: &str =
     "evolution.v6;recovery=v5;local-ore-procurement;multi-leg-custody;paid-station-handoffs";
 pub const RETURN_RULES: &str = "evolution.v7;logistics=v6;ore-dock-timeout=24;delivery-margin=6;reverse-custody;manual-return-work=4";
+pub const SUPPLY_RULES: &str =
+    "evolution.v8;returns=v7;local-stock-hysteresis;delayed-return-reports;adaptive-procurement";
 const SITE_LIMIT: usize = 20;
 const BACKGROUND: u16 = 80 * (SITE_LIMIT as u16 - 3);
 const SURFACE_MATERIAL: u16 = 60;
@@ -299,6 +302,34 @@ impl Proposal {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Effect {
+    SupplyPlanningIntroduced,
+    SupplyPlanChanged {
+        planet: u8,
+        previous: SupplyMode,
+        mode: SupplyMode,
+        ore: u16,
+        service_parts: u16,
+        substrate: u16,
+        report: Option<ReturnReport>,
+    },
+    SupplyOreExtracted {
+        planet: u8,
+        substrate_after: u16,
+        work: u16,
+    },
+    SupplyRouteChanged {
+        planet: u8,
+        shipment: u64,
+        avoided_supplier: u8,
+        route: Vec<u8>,
+    },
+    SupplyReturnReported {
+        buyer: u8,
+        supplier: u8,
+        shipment: u64,
+        arrives: u64,
+        work: u16,
+    },
     FreightReturnsIntroduced,
     LogisticsIntroduced,
     OreRequested {
@@ -532,6 +563,8 @@ pub struct Turn {
     enable_logistics: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     enable_returns: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    enable_supply: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -549,6 +582,7 @@ enum Migration {
     Recovery,
     Logistics,
     FreightReturns,
+    Supply,
 }
 
 impl World {
@@ -614,7 +648,9 @@ impl World {
 
     pub fn rules(&self) -> &'static str {
         if let Some(logistics) = &self.logistics {
-            if logistics.returns_enabled {
+            if logistics.supply_enabled {
+                SUPPLY_RULES
+            } else if logistics.returns_enabled {
                 RETURN_RULES
             } else {
                 LOGISTICS_RULES
@@ -913,6 +949,7 @@ impl World {
             (RELIEF_RULES, RuleUpgrade::Latest) => Migration::Recovery,
             (RECOVERY_RULES, RuleUpgrade::Latest) => Migration::Logistics,
             (LOGISTICS_RULES, RuleUpgrade::Latest) => Migration::FreightReturns,
+            (RETURN_RULES, RuleUpgrade::Latest) => Migration::Supply,
             _ => Migration::None,
         };
         Ok(self.simulate(proposal, migration)?.1)
@@ -925,13 +962,15 @@ impl World {
             turn.enable_recovery,
             turn.enable_logistics,
             turn.enable_returns,
+            turn.enable_supply,
         ) {
-            (false, false, false, false, false) => Migration::None,
-            (true, false, false, false, false) => Migration::Maintenance,
-            (false, true, false, false, false) => Migration::Relief,
-            (false, false, true, false, false) => Migration::Recovery,
-            (false, false, false, true, false) => Migration::Logistics,
-            (false, false, false, false, true) => Migration::FreightReturns,
+            (false, false, false, false, false, false) => Migration::None,
+            (true, false, false, false, false, false) => Migration::Maintenance,
+            (false, true, false, false, false, false) => Migration::Relief,
+            (false, false, true, false, false, false) => Migration::Recovery,
+            (false, false, false, true, false, false) => Migration::Logistics,
+            (false, false, false, false, true, false) => Migration::FreightReturns,
+            (false, false, false, false, false, true) => Migration::Supply,
             _ => anyhow::bail!("conflicting evolution migrations"),
         };
         let (next, verified) = self.simulate(turn.proposal.clone(), migration)?;
@@ -994,6 +1033,14 @@ impl World {
                 .unwrap()
                 .enable_returns(&next.planets, t);
             effects.push(Effect::FreightReturnsIntroduced);
+        }
+        if matches!(migration, Migration::Supply) {
+            ensure!(
+                self.rules() == RETURN_RULES,
+                "invalid adaptive supply transition"
+            );
+            next.logistics.as_mut().unwrap().supply_enabled = true;
+            effects.push(Effect::SupplyPlanningIntroduced);
         }
         if next.pending.as_ref().is_some_and(|p| p.expires < t) {
             let expired = next.pending.take().unwrap();
@@ -1071,10 +1118,17 @@ impl World {
                 &mut effects,
             );
             organize(p, i as u8, &mut next.heat, &mut effects);
+            let supply = next
+                .logistics
+                .as_mut()
+                .map_or(SupplyMode::Routine, |network| {
+                    network.observe_supply(i, p, t, &mut effects)
+                });
             planetary::step(
                 p,
                 i as u8,
                 t,
+                supply,
                 &mut next.next_id,
                 &mut next.heat,
                 &mut effects,
@@ -1136,7 +1190,14 @@ impl World {
             if next.planets[0].council.is_some() {
                 relief::dispatch(traffic, &mut next.planets, t, &mut next.heat, &mut effects);
             }
-            planetary::dispatch(traffic, &mut next.planets, t, &mut next.heat, &mut effects);
+            planetary::dispatch(
+                traffic,
+                &mut next.planets,
+                next.logistics.as_ref(),
+                t,
+                &mut next.heat,
+                &mut effects,
+            );
         }
         if let Some(logistics) = &mut next.logistics {
             logistics.step(&mut next.planets, t, &mut next.heat, &mut effects);
@@ -1152,6 +1213,7 @@ impl World {
                 enable_recovery: matches!(migration, Migration::Recovery),
                 enable_logistics: matches!(migration, Migration::Logistics),
                 enable_returns: matches!(migration, Migration::FreightReturns),
+                enable_supply: matches!(migration, Migration::Supply),
             },
         ))
     }
@@ -1292,7 +1354,15 @@ fn assay(genome: Genome, site: u8, environment: &Planet) -> u16 {
             &mut effects,
         );
         organize(&mut p, site, &mut heat, &mut effects);
-        planetary::step(&mut p, site, t, &mut next, &mut heat, &mut effects);
+        planetary::step(
+            &mut p,
+            site,
+            t,
+            SupplyMode::Routine,
+            &mut next,
+            &mut heat,
+            &mut effects,
+        );
     }
     let cooperative = p
         .organization

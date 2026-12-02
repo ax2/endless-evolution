@@ -15,6 +15,7 @@ pub mod recovery;
 pub mod regions;
 pub mod relief;
 pub mod store;
+pub mod supply;
 pub mod validation;
 pub mod workshop;
 pub mod world;

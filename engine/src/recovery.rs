@@ -275,7 +275,15 @@ mod tests {
             } else {
                 Season::Mild
             };
-            planetary::step(&mut p, 0, tick, &mut next_id, &mut heat, &mut effects);
+            planetary::step(
+                &mut p,
+                0,
+                tick,
+                crate::supply::SupplyMode::Routine,
+                &mut next_id,
+                &mut heat,
+                &mut effects,
+            );
             assert_eq!(material(&p), original);
             assert_eq!(u64::from(p.charge) + heat, 40);
             let recovery = p.recovery.as_ref().unwrap();
@@ -307,7 +315,15 @@ mod tests {
         // A later outage wears out the second reclaimed part. The shop uses both worn parts.
         p.maintenance.as_mut().unwrap().wear = Planet::WEAR_LIMIT;
         for tick in 24..=27 {
-            planetary::step(&mut p, 0, tick, &mut next_id, &mut heat, &mut effects);
+            planetary::step(
+                &mut p,
+                0,
+                tick,
+                crate::supply::SupplyMode::Routine,
+                &mut next_id,
+                &mut heat,
+                &mut effects,
+            );
             assert_eq!(material(&p), original);
             assert_eq!(u64::from(p.charge) + heat, 40);
             p.recovery.as_ref().unwrap().validate(&p, tick)?;

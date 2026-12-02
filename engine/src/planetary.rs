@@ -1,8 +1,10 @@
 //! Fictional multicellular development and settlement economies on a shared world ledger.
 use crate::{
     evolution::{Cell, Effect, Planet},
+    logistics::Logistics,
     recovery,
     relief::{self, Petition},
+    supply::{RESERVE_PARTS, SupplyMode},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -293,6 +295,7 @@ pub fn arrive(
 pub fn dispatch(
     traffic: &mut Vec<Transfer>,
     planets: &mut [Planet],
+    logistics: Option<&Logistics>,
     tick: u64,
     heat: &mut u64,
     effects: &mut Vec<Effect>,
@@ -311,6 +314,7 @@ pub fn dispatch(
                 continue;
             }
             let origin = &mut planets[from];
+            let priority = logistics.is_some_and(|l| l.stations[from].supply.mode.restricted());
             let Some(s) = origin
                 .surface
                 .as_mut()
@@ -321,7 +325,8 @@ pub fn dispatch(
             let order = s.orders.iter().position(|order| {
                 usize::from(order.buyer) == to
                     && s.relay
-                    && (order.freight == Freight::Blueprint || s.parts >= 6)
+                    && (order.freight == Freight::Blueprint
+                        || s.parts >= if priority { 8 } else { 6 })
             });
             let (freight, units, delay, work) = if let Some(index) = order {
                 let freight = s.orders.remove(index).freight;
@@ -330,6 +335,9 @@ pub fn dispatch(
                 } else {
                     (freight, 0, distance.div_ceil(2), 2)
                 }
+            } else if priority && s.parts + s.dock < RESERVE_PARTS && !s.requesting_parts {
+                s.requesting_parts = true;
+                (Freight::OrderParts, 0, distance.div_ceil(2), 1)
             } else if s.blueprint_from.is_none() && !s.requesting_blueprint {
                 s.requesting_blueprint = true;
                 (Freight::OrderBlueprint, 0, distance.div_ceil(2), 1)
@@ -366,6 +374,7 @@ pub fn step(
     p: &mut Planet,
     site: u8,
     tick: u64,
+    supply: SupplyMode,
     next_id: &mut u64,
     heat: &mut u64,
     effects: &mut Vec<Effect>,
@@ -378,7 +387,7 @@ pub fn step(
     if p.recovery.is_some() {
         recovery::step(p, &mut surface, site, tick, heat, effects);
     }
-    produce(p, &mut surface, site, heat, effects);
+    produce(p, &mut surface, site, supply, heat, effects);
     p.surface = Some(surface);
 }
 
@@ -584,10 +593,12 @@ fn produce(
     p: &mut Planet,
     surface: &mut Surface,
     site: u8,
+    supply: SupplyMode,
     heat: &mut u64,
     effects: &mut Vec<Effect>,
 ) {
     let powered_shop = p.operational();
+    let priority = supply.restricted();
     let Some(org) = &mut p.organization else {
         return;
     };
@@ -647,6 +658,7 @@ fn produce(
         });
     }
     if powered_shop
+        && !priority
         && s.blueprint_from.is_some()
         && s.blueprint_trials < 2
         && s.ore > 0
@@ -669,25 +681,41 @@ fn produce(
     } else {
         3
     };
-    if s.ore > 0 && s.parts < PART_LIMIT && p.charge >= if powered_shop { 4 } else { 5 } {
+    if s.ore > 0
+        && s.parts < PART_LIMIT
+        && (!priority || s.parts + s.dock < RESERVE_PARTS)
+        && p.charge >= if powered_shop { 4 } else { 5 }
+    {
         s.ore -= 1;
         s.parts += 1;
         p.charge -= work;
         *heat += u64::from(work);
         effects.push(Effect::PartMade { planet: site, work });
     }
-    if policy != Policy::Conserve
-        && s.ore < ORE_LIMIT
+    let (stock_floor, ore_target, extraction_work, can_extract) = if priority {
+        (6, 2, 3, powered_shop && surface.season != Season::Storm)
+    } else {
+        (12, ORE_LIMIT, 2, policy != Policy::Conserve)
+    };
+    if can_extract
+        && s.ore < ore_target
         && s.parts + s.ore < PART_LIMIT
-        && p.stock > 12
-        && p.charge >= 3
+        && p.stock > stock_floor
+        && p.charge > extraction_work
     {
         p.stock -= 1;
         s.ore += 1;
-        p.charge -= 2;
-        *heat += 2;
+        p.charge -= extraction_work;
+        *heat += u64::from(extraction_work);
+        if priority {
+            effects.push(Effect::SupplyOreExtracted {
+                planet: site,
+                substrate_after: p.stock,
+                work: extraction_work,
+            });
+        }
     }
-    if policy == Policy::Conserve || !powered_shop {
+    if priority || policy == Policy::Conserve || !powered_shop {
         return;
     }
     let shop_work = if s.blueprint_trials == 2 { 3 } else { 5 };

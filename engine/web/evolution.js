@@ -19,6 +19,7 @@ const recoverySources = {launchpad: "拆解发射台", worn_parts: "再制磨损
 const freightPhases = {request: "寻源信号", cargo: "原料", refusal: "拒绝回执", return: "退运原料"};
 const holdReasons = {warehouse_full: "仓库空间不足", station_offline: "设备停机", storm: "风暴",
   insufficient_work: "可用功不足", departure_occupied: "发货时隙已占用", delivery_expired: "超过交付期限"};
+const supplyModes = {routine: "常规生产", reserve: "缺料 · 检修优先", reroute: "退运 · 改选供方"};
 
 function element(tag, content, className) {
   const node = document.createElement(tag);
@@ -72,6 +73,11 @@ $("freight-history").onclick = () => {
   if (view) renderTimeline(view);
   $("filter").focus();
 };
+$("supply-history").onclick = () => {
+  $("filter").value = "supply";
+  if (view) renderTimeline(view);
+  $("filter").focus();
+};
 $("genesis").onclick = () => openFrame(0, 0);
 $("return-live").onclick = () => {
   frameRequest++;
@@ -118,7 +124,9 @@ function renderSites(state) {
     nameOf(trip.from) + " → " + nameOf(trip.to) + " · " + name + " · 剩余 " + (trip.arrives - state.tick) + " 步"
   ).join(" ｜ ") || "暂无在途航行或通信";
   const planet = state.planets[selected];
-  renderSurface(planet);
+  const supplyMode = state.logistics?.supply_enabled && planet.surface?.settlement?.relay
+    ? state.logistics.stations[selected].supply?.mode ?? "routine" : undefined;
+  renderSurface(planet, supplyMode);
   const out = $("lineages");
   if (!planet.cells.length) {
     out.replaceChildren(element("p", "尚无游离细胞。", "empty"));
@@ -190,6 +198,55 @@ function renderFreight(state, totals) {
     return row;
   });
   $("freight-shipments").replaceChildren(...rows);
+}
+
+function renderSupply(state) {
+  const network = state.logistics;
+  $("supply-section").hidden = !network?.supply_enabled;
+  $("filter").querySelector('[value="supply"]').hidden = !network?.supply_enabled;
+  if (!network?.supply_enabled) {
+    if ($("filter").value === "supply") $("filter").value = "milestones";
+    return;
+  }
+  const byGalaxy = [0, 0];
+  const rows = [];
+  for (const [site, station] of network.stations.entries()) {
+    const plan = station.supply;
+    const notice = station.return_notice;
+    const mode = plan?.mode ?? "routine";
+    if (mode === "routine" && !notice) continue;
+    const planet = state.planets[site];
+    const shop = planet.surface.settlement;
+    byGalaxy[planet.galaxy]++;
+    const row = element("tr");
+    const location = element("td", nameOf(site));
+    location.append(element("small", planet.galaxy ? "彼岸星系" : "初星系"));
+    const production = element("td", supplyModes[mode]);
+    production.dataset.mode = mode;
+    if (mode !== "routine") {
+      production.append(element("small", "第 " + plan.since + " 步起 · 日常扩建与试制暂缓"));
+      if (plan.stable_steps) production.append(element("small", "库存已稳定 " + plan.stable_steps + "／12 步"));
+    }
+    const inventory = element("td", shop.ore + " 原料 · " + (shop.parts + shop.dock) + " 部件");
+    inventory.append(element("small", planet.stock + " 底物"));
+    const job = network.shipments.find((shipment) => shipment.route[0] === site);
+    let status = "等待下次原料申请条件";
+    if (notice) status = "运单 #" + notice.shipment + (notice.arrives == null
+      ? " · 供方待发退运确认" : " · 确认将在第 " + notice.arrives + " 步送达");
+    else if (job) status = "运单 #" + job.id + " · " + nameOf(job.route.at(-1)) + " · " + freightPhases[job.phase];
+    else if (station.retry_at > state.tick) status = "第 " + station.retry_at + " 步起可再申请";
+    const supply = element("td", status);
+    if (plan?.report) supply.append(element("small", "优先避开 " + nameOf(plan.report.supplier) + " · 运单 #" + plan.report.shipment));
+    if (shop.requesting_parts) {
+      const parts = state.traffic.find((transfer) => transfer.to === site && transfer.freight === "parts");
+      supply.append(element("small", parts ? "备件在途 · 第 " + parts.arrives + " 步抵达" : "已发备件申请"));
+    }
+    row.append(location, production, inventory, supply);
+    rows.push(row);
+  }
+  $("supply-summary").textContent = "初星系 " + byGalaxy[0] + " 座 · 彼岸星系 " + byGalaxy[1] + " 座调整中或等待确认";
+  $("supply-empty").hidden = rows.length > 0;
+  $("supply-sites").replaceChildren(...rows);
 }
 
 function renderRecovery(state) {
@@ -273,7 +330,7 @@ function metrics(rows) {
   return list;
 }
 
-function renderSurface(planet) {
+function renderSurface(planet, supplyMode) {
   const surface = planet.surface;
   $("surface-title").textContent = nameOf(selected) + " · 地表观测";
   $("environment").replaceChildren(metrics([
@@ -310,6 +367,7 @@ function renderSurface(planet) {
   }
   settlement.replaceChildren(metrics([
     ["生产决策", policies[s.policy]],
+    ...(supplyMode ? [["补给计划", supplyModes[supplyMode]]] : []),
     ["仓储", s.ore + " 原料／" + s.parts + " 部件"],
     ["货场待转入", s.dock],
     ["远地蓝图", s.blueprint_from == null ? "待收" : nameOf(s.blueprint_from)],
@@ -345,6 +403,15 @@ function freightLabel(transfer) {
 function describe(effect) {
   const place = nameOf(effect.planet);
   switch (effect.kind) {
+    case "supply_planning_introduced": return "聚落启用库存监测与补给调整";
+    case "supply_plan_changed": return place + " · " + supplyModes[effect.mode]
+      + " · " + effect.ore + " 原料／" + effect.service_parts + " 部件／" + effect.substrate + " 底物"
+      + (effect.report ? " · 收到运单 #" + effect.report.shipment + " 的退运确认" : "");
+    case "supply_ore_extracted": return place + " · 耗功 " + effect.work + "，应急提炼 1 份原料，余 " + effect.substrate_after + " 底物";
+    case "supply_route_changed": return place + " · 运单 #" + effect.shipment + " 优先避开" + nameOf(effect.avoided_supplier)
+      + " · " + effect.route.map(nameOf).join(" → ");
+    case "supply_return_reported": return nameOf(effect.supplier) + " · 耗功 " + effect.work + "发出运单 #" + effect.shipment
+      + " 的退运确认 · 第 " + effect.arrives + " 步抵达" + nameOf(effect.buyer);
     case "logistics_introduced": return "启用多航段原料转运";
     case "freight_returns_introduced": return "启用原料交付期限与退运制度";
     case "ore_requested": return "原料 #" + effect.shipment + " · 申请路线 " + effect.route.map(nameOf).join(" → ");
@@ -419,6 +486,7 @@ function renderTimeline(data) {
     if (filter === "traffic") return effect.shipment !== undefined || ["transfer_sent", "transfer_arrived", "departure", "arrival"].includes(effect.kind);
     if (filter === "logistics") return effect.kind === "logistics_introduced" ||
       effect.kind === "freight_returns_introduced" || effect.shipment !== undefined;
+    if (filter === "supply") return effect.kind.startsWith("supply_");
     if (filter === "relief") return effect.kind.startsWith("relief_") || !!effect.transfer?.petition;
     if (filter === "recovery") return effect.kind.startsWith("recovery_") || effect.kind === "launchpad_rebuilt";
     return true;
@@ -479,6 +547,7 @@ function render(data, force = false) {
     $("audit").textContent = "已提交 " + hash.slice(0, 12);
     renderSites(state);
     renderFreight(state, data.freight);
+    renderSupply(state);
     renderTimeline(data);
     void observatory.select(data, selected, nameOf(selected));
   }

@@ -464,7 +464,15 @@ mod tests {
             let mut effects = Vec::new();
             planetary::arrive(&mut traffic, &mut worlds, tick, &mut effects);
             for (i, p) in worlds.iter_mut().enumerate() {
-                planetary::step(p, i as u8, tick, &mut sequence, &mut heat, &mut effects);
+                planetary::step(
+                    p,
+                    i as u8,
+                    tick,
+                    crate::supply::SupplyMode::Routine,
+                    &mut sequence,
+                    &mut heat,
+                    &mut effects,
+                );
             }
             dispatch(&mut traffic, &mut worlds, tick, &mut heat, &mut effects);
             planetary::validate_transit(&traffic, &worlds, tick)?;

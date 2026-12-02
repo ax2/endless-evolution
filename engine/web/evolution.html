@@ -83,6 +83,21 @@
       <p id="ore-return-rules" hidden>原料在同站暂存满 24 步且仍受阻，或超过最早可交付时间加 6 步的期限后，将从停靠站沿走过的航段退回。停机站应急发货额外消耗 4 单位功，风暴期间仍需等待。供应站收回底物时结单。</p>
     </details>
   </section>
+  <section id="supply-section" class="freight-section" aria-labelledby="supply-title" hidden>
+    <div class="section-head"><h2 id="supply-title">聚落生产与补给</h2><button type="button" id="supply-history">查看调整记录 ↓</button></div>
+    <p id="supply-summary" class="observation-note"></p>
+    <div class="freight-table">
+      <table aria-label="正在调整生产或补给的聚落">
+        <thead><tr><th scope="col">聚落</th><th scope="col">生产计划</th><th scope="col">当地库存</th><th scope="col">补给进展</th></tr></thead>
+        <tbody id="supply-sites"></tbody>
+      </table>
+      <p id="supply-empty" class="empty" hidden>当前各聚落按常规生产补给。</p>
+    </div>
+    <details class="sources"><summary>聚落如何调整</summary>
+      <p>原料为零、备件及货场待卸部件合计至多两份、底物至多十二份，三项连续满足六步后，聚落优先保障检修。聚落暂缓扩建和蓝图试制，按需补足四份部件，并提前申请部件与原料。工况允许时可以耗 3 功提炼一份额外原料，至少留六份底物。</p>
+      <p>退运完成后，供方耗 1 功发出确认。信号按航距传回，买方收到后 72 步内优先选择其他已登记供方。库存连续稳定十二步后可恢复常规生产。</p>
+    </details>
+  </section>
   <section id="relief-section" class="relief-section" aria-labelledby="relief-title" hidden>
     <div class="section-head"><h2 id="relief-title">聚落互助</h2><p id="relief-summary"></p></div>
     <div class="relief-layout">
@@ -159,7 +174,7 @@
       <div id="lineages"></div>
     </section>
     <section aria-labelledby="timeline-title">
-      <div class="section-head"><h2 id="timeline-title">演化记录</h2><select id="filter" aria-label="筛选演化记录"><option value="milestones">大事记</option><option value="site">当前天体</option><option value="traffic">星际交割</option><option value="logistics">原料转运</option><option value="relief">互助协定</option><option value="recovery">复产工序</option><option value="all">近期全部</option></select></div>
+      <div class="section-head"><h2 id="timeline-title">演化记录</h2><select id="filter" aria-label="筛选演化记录"><option value="milestones">大事记</option><option value="site">当前天体</option><option value="traffic">星际交割</option><option value="logistics">原料转运</option><option value="supply" hidden>生产与补给</option><option value="relief">互助协定</option><option value="recovery">复产工序</option><option value="all">近期全部</option></select></div>
       <p class="history-tools"><button type="button" id="genesis">查看创始时刻</button><span id="history-status" role="status"></span></p>
       <ol id="timeline" class="timeline"></ol>
     </section>

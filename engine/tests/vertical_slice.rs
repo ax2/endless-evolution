@@ -144,7 +144,7 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
     std::thread::sleep(Duration::from_millis(2100));
     assert!(clock()? > before);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while read("api/novel")?["setting"]["rules"] != "evolution.v7" {
+    while read("api/novel")?["setting"]["rules"] != "evolution.v8" {
         assert!(
             std::time::Instant::now() < deadline,
             "logistics migration did not commit"
@@ -153,6 +153,10 @@ fn executable_with_no_arguments_starts_on_a_free_port_and_saves_beside_exe() -> 
     }
     assert_eq!(read("api/evolution")?["freight"]["received"], 0);
     assert_eq!(read("api/evolution")?["freight"]["returned"], 0);
+    assert_eq!(
+        read("api/evolution")?["state"]["logistics"]["supply_enabled"],
+        true
+    );
     assert!(portable.join("saves/biosphere.db").is_file());
     let bay = agent
         .get(format!("{url}bay"))
@@ -299,7 +303,8 @@ fn surface_model_trial_binds_environment_and_ancestry() -> Result<()> {
 #[test]
 fn biosphere_migrates_at_committed_ticks_and_replays_all_surface_rules() -> Result<()> {
     use endless_evolution::evolution::{
-        INDUSTRY_RULES, LOGISTICS_RULES, RECOVERY_RULES, RELIEF_RULES, RETURN_RULES, SURFACE_RULES,
+        INDUSTRY_RULES, LOGISTICS_RULES, RECOVERY_RULES, RELIEF_RULES, RETURN_RULES, SUPPLY_RULES,
+        SURFACE_RULES,
     };
     let save = Save::new();
     let path = save.db();
@@ -378,10 +383,26 @@ fn biosphere_migrates_at_committed_ticks_and_replays_all_surface_rules() -> Resu
     assert_eq!(store.event(2544)?["before"], before_returns.digest());
     assert_eq!(store.evolution_frame(2544)?.unwrap(), returned);
     for _ in 0..280 {
-        store.evolve_latest(None)?;
+        store.evolve(None)?;
     }
     let evidence = store.novel_evidence(2544, 2824)?;
     assert_eq!(evidence["counts"]["freight_returns_introduced"], 1);
+    let before_supply = store.current()?;
+    let planned = store.evolve_latest(None)?;
+    assert_eq!(planned.rules(), SUPPLY_RULES);
+    assert_eq!(store.event(2825)?["before"], before_supply.digest());
+    assert_eq!(store.evolution_frame(2825)?.unwrap(), planned);
+    for _ in 0..360 {
+        store.evolve_latest(None)?;
+    }
+    let evidence = store.novel_evidence(2825, 3185)?;
+    assert_eq!(evidence["counts"]["supply_planning_introduced"], 1);
+    assert!(
+        evidence["counts"]["supply_plan_changed"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
     drop(store);
     let mut store = Store::open(&path, true)?;
     assert_eq!(store.recover()?.digest(), store.current()?.digest());

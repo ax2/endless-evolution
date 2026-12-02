@@ -530,7 +530,8 @@ impl Store {
                                 "recovery":p.recovery.as_ref().map(|r|json!({"batch":r.batch,
                                     "parts_produced":r.produced,"launchpads_dismantled":r.dismantled})),
                                 "ore_received":w.logistics.as_ref().map(|freight|freight.stations[id].received),
-                                "ore_returned":w.logistics.as_ref().map(|freight|freight.stations[id].returned)})).collect::<Vec<_>>()});
+                                "ore_returned":w.logistics.as_ref().map(|freight|freight.stations[id].returned),
+                                "supply_plan":w.logistics.as_ref().filter(|freight|freight.supply_enabled).map(|freight|&freight.stations[id].supply)})).collect::<Vec<_>>()});
                     }
                 }
                 let delta: Delta = serde_json::from_str(&raw)?;
@@ -971,6 +972,7 @@ fn decode_state(text: &str, rules: &str) -> Result<State> {
         evolution::RECOVERY_RULES,
         evolution::LOGISTICS_RULES,
         evolution::RETURN_RULES,
+        evolution::SUPPLY_RULES,
     ]
     .iter()
     .any(|known| rules == hash(known))
@@ -1030,6 +1032,7 @@ fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Resu
             | evolution::RECOVERY_RULES
             | evolution::LOGISTICS_RULES
             | evolution::RETURN_RULES
+            | evolution::SUPPLY_RULES
     ) {
         let Delta::Evolution { turn } = delta else {
             bail!("unexpected biosphere event")
@@ -1052,6 +1055,7 @@ fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Resu
                     | evolution::RECOVERY_RULES
                     | evolution::LOGISTICS_RULES
                     | evolution::RETURN_RULES
+                    | evolution::SUPPLY_RULES
             ) && after.revision().is_multiple_of(256))
         {
             tx.execute(
@@ -1068,6 +1072,18 @@ fn milestone_key(effect: &evolution::Effect) -> Option<(u8, &'static str)> {
     use crate::recovery::RecoverySource;
     use evolution::Effect::*;
     Some(match effect {
+        SupplyPlanningIntroduced => (0, "supply_planning"),
+        SupplyPlanChanged { planet, mode, .. } => (
+            *planet,
+            match mode {
+                crate::supply::SupplyMode::Routine => "supply_recovered",
+                crate::supply::SupplyMode::Reserve => "supply_reserved",
+                crate::supply::SupplyMode::Reroute => "supply_rerouted",
+            },
+        ),
+        SupplyOreExtracted { planet, .. } => (*planet, "supply_ore_extracted"),
+        SupplyRouteChanged { planet, .. } => (*planet, "supply_route_changed"),
+        SupplyReturnReported { buyer, .. } => (*buyer, "supply_return_reported"),
         FreightReturnsIntroduced => (0, "freight_returns"),
         OreReturnStarted { at, .. } => (*at, "ore_return_started"),
         OreReturned { supplier, .. } => (*supplier, "ore_returned"),
