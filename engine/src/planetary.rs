@@ -1,13 +1,14 @@
 //! Fictional multicellular development and settlement economies on a shared world ledger.
 use crate::{
     evolution::{Cell, Effect, Planet},
+    recovery,
     relief::{self, Petition},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 const BODY_LIMIT: usize = 3;
-const PART_LIMIT: u16 = 9;
+pub(crate) const PART_LIMIT: u16 = 9;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -373,6 +374,9 @@ pub fn step(
     };
     develop(p, &mut surface, site, tick, next_id, heat, effects);
     service_equipment(p, &mut surface, site, tick, heat, effects);
+    if p.recovery.is_some() {
+        recovery::step(p, &mut surface, site, tick, heat, effects);
+    }
     produce(p, &mut surface, site, heat, effects);
     p.surface = Some(surface);
 }
@@ -420,7 +424,16 @@ fn service_equipment(
             });
         }
     }
-    if !storm && m.scrap > 0 && (p.stock < 16 || tick.is_multiple_of(7)) && p.charge >= 2 {
+    let retained_scrap = if p.recovery.is_some() {
+        recovery::SCRAP_RESERVE
+    } else {
+        0
+    };
+    if !storm
+        && m.scrap > retained_scrap
+        && (p.stock < 16 || tick.is_multiple_of(7))
+        && p.charge >= 2
+    {
         m.scrap -= 1;
         p.stock += 1;
         p.charge -= 2;
@@ -677,18 +690,30 @@ fn produce(
         return;
     }
     let shop_work = if s.blueprint_trials == 2 { 3 } else { 5 };
+    let rebuilding = p.recovery.as_ref().is_some_and(|r| r.dismantled > 0);
+    let can_build_launcher = if rebuilding {
+        s.parts >= 5
+            && p.recovery.as_ref().unwrap().batch.is_none()
+            && p.maintenance.as_ref().unwrap().wear <= 4
+    } else {
+        s.parts >= 3
+    };
     if !s.workshop && s.parts >= 2 && org.archive >= 5 && p.charge >= shop_work {
         s.workshop = true;
         s.parts -= 2;
         p.charge -= shop_work;
         *heat += u64::from(shop_work);
         effects.push(Effect::WorkshopBuilt { planet: site });
-    } else if s.workshop && !org.facility && s.parts >= 3 && p.charge >= 6 {
+    } else if s.workshop && !org.facility && can_build_launcher && p.charge >= 6 {
         org.facility = true;
         s.parts -= 3;
         p.charge -= 6;
         *heat += 6;
-        effects.push(Effect::Facility { planet: site });
+        effects.push(if rebuilding {
+            Effect::LaunchpadRebuilt { planet: site }
+        } else {
+            Effect::Facility { planet: site }
+        });
     } else if org.facility && !s.relay && s.parts >= 2 && p.charge >= 5 {
         s.relay = true;
         s.parts -= 2;

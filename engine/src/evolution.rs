@@ -3,6 +3,7 @@ use crate::{
     ecology,
     gateway::{self, Tape},
     planetary::{self, Policy, Season, Surface, Transfer},
+    recovery::{Recovery, RecoverySource, RecoveryStage},
     relief::{self, Council, Petition, ReliefDecision},
     world::hash,
 };
@@ -15,6 +16,8 @@ pub const SURFACE_RULES: &str = "evolution.v2;sites=20;climate=18;organs=core,sh
 pub const INDUSTRY_RULES: &str = "evolution.v3;surface=v2;equipment-wear=12;repair-and-recycle;freight-requires-operational-stations";
 pub const RELIEF_RULES: &str =
     "evolution.v4;industry=v3;delayed-relief;local-reserve-decision;emergency-dock";
+pub const RECOVERY_RULES: &str =
+    "evolution.v5;relief=v4;industrial-recovery;reserved-material;staged-inspection";
 const SITE_LIMIT: usize = 20;
 const BACKGROUND: u16 = 80 * (SITE_LIMIT as u16 - 3);
 const SURFACE_MATERIAL: u16 = 60;
@@ -97,6 +100,8 @@ pub struct Planet {
     pub maintenance: Option<Maintenance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub council: Option<Council>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<Recovery>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,6 +293,29 @@ impl Proposal {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Effect {
+    RecoveryIntroduced,
+    RecoveryStarted {
+        planet: u8,
+        source: RecoverySource,
+        material: u16,
+        work: u16,
+    },
+    RecoveryProgress {
+        planet: u8,
+        source: RecoverySource,
+        stage: RecoveryStage,
+        work: u16,
+    },
+    RecoveryCompleted {
+        planet: u8,
+        source: RecoverySource,
+        parts: u16,
+        residue: u16,
+        work: u16,
+    },
+    LaunchpadRebuilt {
+        planet: u8,
+    },
     ReliefIntroduced,
     ReliefDecided {
         planet: u8,
@@ -428,6 +456,8 @@ pub struct Turn {
     enable_maintenance: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     enable_relief: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    enable_recovery: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -435,6 +465,14 @@ pub(crate) enum RuleUpgrade {
     Hold,
     Industry,
     Latest,
+}
+
+#[derive(Clone, Copy)]
+enum Migration {
+    None,
+    Maintenance,
+    Relief,
+    Recovery,
 }
 
 impl World {
@@ -498,7 +536,9 @@ impl World {
     }
 
     pub fn rules(&self) -> &'static str {
-        if self.planets.first().is_some_and(|p| p.council.is_some()) {
+        if self.planets.first().is_some_and(|p| p.recovery.is_some()) {
+            RECOVERY_RULES
+        } else if self.planets.first().is_some_and(|p| p.council.is_some()) {
             RELIEF_RULES
         } else if self
             .planets
@@ -622,6 +662,7 @@ impl World {
                 + p.surface.as_ref().map_or(0, Surface::material)
                 + p.maintenance.as_ref().map_or(0, |m| u64::from(m.scrap))
                 + p.council.as_ref().map_or(0, Council::material)
+                + p.recovery.as_ref().map_or(0, Recovery::material)
                 + p.organization
                     .as_ref()
                     .map_or(0, |o| 3 * u64::from(o.facility));
@@ -664,13 +705,18 @@ impl World {
         let rules = self.rules();
         for (index, p) in self.planets.iter().enumerate() {
             ensure!(
-                p.maintenance.is_some() == matches!(rules, INDUSTRY_RULES | RELIEF_RULES)
-                    && p.council.is_some() == (rules == RELIEF_RULES)
+                p.maintenance.is_some()
+                    == matches!(rules, INDUSTRY_RULES | RELIEF_RULES | RECOVERY_RULES)
+                    && p.council.is_some() == matches!(rules, RELIEF_RULES | RECOVERY_RULES)
+                    && p.recovery.is_some() == (rules == RECOVERY_RULES)
                     && p.maintenance
                         .as_ref()
                         .is_none_or(|m| self.traffic.is_some() && m.wear <= Planet::WEAR_LIMIT),
                 "invalid industrial state"
             );
+            if let Some(recovery) = &p.recovery {
+                recovery.validate(p, self.tick)?;
+            }
             ensure!(
                 p.cells.len() <= CAPACITY
                     && p.charge <= 40
@@ -738,7 +784,7 @@ impl World {
         ensure!(bodies.is_disjoint(&ids), "entity id collision");
         if let Some(traffic) = &self.traffic {
             planetary::validate_transit(traffic, &self.planets, self.tick)?;
-            if rules == RELIEF_RULES {
+            if matches!(rules, RELIEF_RULES | RECOVERY_RULES) {
                 relief::validate(traffic, &self.planets, self.tick)?;
             } else {
                 ensure!(
@@ -768,21 +814,28 @@ impl World {
         proposal: Option<Proposal>,
         upgrade: RuleUpgrade,
     ) -> Result<Turn> {
-        Ok(self
-            .simulate(
-                proposal,
-                !matches!(upgrade, RuleUpgrade::Hold) && self.rules() == SURFACE_RULES,
-                matches!(upgrade, RuleUpgrade::Latest) && self.rules() == INDUSTRY_RULES,
-            )?
-            .1)
+        let migration = match (self.rules(), upgrade) {
+            (SURFACE_RULES, RuleUpgrade::Industry | RuleUpgrade::Latest) => Migration::Maintenance,
+            (INDUSTRY_RULES, RuleUpgrade::Latest) => Migration::Relief,
+            (RELIEF_RULES, RuleUpgrade::Latest) => Migration::Recovery,
+            _ => Migration::None,
+        };
+        Ok(self.simulate(proposal, migration)?.1)
     }
 
     pub(crate) fn apply(&self, turn: &Turn) -> Result<Self> {
-        let (next, verified) = self.simulate(
-            turn.proposal.clone(),
+        let migration = match (
             turn.enable_maintenance,
             turn.enable_relief,
-        )?;
+            turn.enable_recovery,
+        ) {
+            (false, false, false) => Migration::None,
+            (true, false, false) => Migration::Maintenance,
+            (false, true, false) => Migration::Relief,
+            (false, false, true) => Migration::Recovery,
+            _ => anyhow::bail!("conflicting evolution migrations"),
+        };
+        let (next, verified) = self.simulate(turn.proposal.clone(), migration)?;
         ensure!(
             &verified == turn,
             "evolution event differs from verified commit"
@@ -790,12 +843,7 @@ impl World {
         Ok(next)
     }
 
-    fn simulate(
-        &self,
-        proposal: Option<Proposal>,
-        enable_maintenance: bool,
-        enable_relief: bool,
-    ) -> Result<(Self, Turn)> {
+    fn simulate(&self, proposal: Option<Proposal>, migration: Migration) -> Result<(Self, Turn)> {
         self.validate()?;
         let mut next = self.clone();
         next.tick = next
@@ -805,7 +853,7 @@ impl World {
         ensure!(next.tick < u64::MAX / 1024, "simulation time limit");
         let t = next.tick;
         let mut effects = Vec::new();
-        if enable_maintenance {
+        if matches!(migration, Migration::Maintenance) {
             ensure!(
                 self.rules() == SURFACE_RULES,
                 "invalid maintenance transition"
@@ -815,12 +863,19 @@ impl World {
             }
             effects.push(Effect::MaintenanceIntroduced);
         }
-        if enable_relief {
+        if matches!(migration, Migration::Relief) {
             ensure!(self.rules() == INDUSTRY_RULES, "invalid relief transition");
             for planet in &mut next.planets {
                 planet.council = Some(Council::default());
             }
             effects.push(Effect::ReliefIntroduced);
+        }
+        if matches!(migration, Migration::Recovery) {
+            ensure!(self.rules() == RELIEF_RULES, "invalid recovery transition");
+            for planet in &mut next.planets {
+                planet.recovery = Some(Recovery::default());
+            }
+            effects.push(Effect::RecoveryIntroduced);
         }
         if next.pending.as_ref().is_some_and(|p| p.expires < t) {
             let expired = next.pending.take().unwrap();
@@ -971,8 +1026,9 @@ impl World {
             Turn {
                 proposal,
                 effects,
-                enable_maintenance,
-                enable_relief,
+                enable_maintenance: matches!(migration, Migration::Maintenance),
+                enable_relief: matches!(migration, Migration::Relief),
+                enable_recovery: matches!(migration, Migration::Recovery),
             },
         ))
     }
@@ -1023,6 +1079,7 @@ impl World {
         origin.charge -= 4;
         let maintenance = origin.maintenance.as_ref().map(|_| Maintenance::default());
         let council = origin.council.as_ref().map(|_| Council::default());
+        let recovery = origin.recovery.as_ref().map(|_| Recovery::default());
         self.heat += 4;
         self.background -= stock;
         self.planets.push(Planet {
@@ -1035,6 +1092,7 @@ impl World {
             surface,
             maintenance,
             council,
+            recovery,
             ..Planet::default()
         });
         effects.push(Effect::Survey {

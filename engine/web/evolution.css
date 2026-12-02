@@ -43,15 +43,20 @@ button, select { font: inherit; }
 .network-legend .freight { color: #f8c785; }
 .network-legend .signal { color: #aab6ff; }
 .network-legend .relief-freight { color: #eca6a9; }
-.relief-section { margin-top: 20px; padding: 17px; border: 1px solid var(--line); border-radius: 12px; background: #101a28; }
-.relief-section h3 { font-size: .9rem; margin-bottom: 7px; }
+.relief-section, .recovery-section { margin-top: 20px; padding: 17px; border: 1px solid var(--line); border-radius: 12px; background: #101a28; }
+.relief-section h3, .recovery-section h3 { font-size: .9rem; margin-bottom: 7px; }
 .relief-layout { display: grid; gap: 16px; grid-template-columns: 1.2fr 1fr; margin-top: 9px; }
 .relief-layout > div { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
 .relief-flow { list-style: none; padding: 0; margin: 10px 0; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 7px; }
 .relief-flow li { background: #1c2335; padding: 7px; border-radius: 5px; }
 .relief-flow span { display: block; color: #eca6a9; font-size: 1.25rem; font-variant-numeric: tabular-nums; }
 .relief-flow small { color: var(--muted); display: block; }
-#relief-history { background: #151f2d; color: var(--accent); border: 1px solid var(--line); border-radius: 5px; padding: 3px 8px; cursor: pointer; }
+#relief-history, #recovery-history { background: #151f2d; color: var(--accent); border: 1px solid var(--line); border-radius: 5px; padding: 3px 8px; cursor: pointer; }
+.recovery-stages { list-style: none; display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 6px; padding: 0; margin: 12px 0 2px; }
+.recovery-stages li { padding: 5px 3px; text-align: center; color: var(--muted); background: #182537; border: 1px solid var(--line); border-radius: 4px; font-size: .82rem; }
+.recovery-stages li.done { color: var(--accent); }
+.recovery-stages li[aria-current="step"] { color: #d9f9ef; border-color: #7eccb0; background: #213c3b; }
+.recovery-totals span { color: var(--accent); }
 @media (max-width: 660px) { .relief-layout { grid-template-columns: 1fr; } }
 .wear-reading { display: grid; gap: 5px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: .86rem; }
 .wear-reading meter { width: 100%; height: 12px; }

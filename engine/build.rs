@@ -26,6 +26,7 @@ fn main() {
         "src/evolution.rs",
         "src/observatory.rs",
         "src/planetary.rs",
+        "src/recovery.rs",
         "src/evolution_run.rs",
         "src/regions.rs",
         "src/relief.rs",

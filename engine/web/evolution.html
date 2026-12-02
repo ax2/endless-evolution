@@ -95,6 +95,31 @@
       <article><h3>聚落生产</h3><div id="settlement"></div></article>
     </div>
   </section>
+  <section id="recovery-section" class="recovery-section" aria-labelledby="recovery-title" hidden>
+    <div class="section-head"><h2 id="recovery-title">工业复产</h2><p id="recovery-summary"></p></div>
+    <div class="relief-layout">
+      <div>
+        <h3 id="recovery-site">当前工坊</h3>
+        <p id="recovery-status" class="observation-note"></p>
+        <ol id="recovery-stages" class="recovery-stages" aria-label="复产工序进度">
+          <li>预留物料</li><li>分拣</li><li>再制</li><li>检验</li>
+        </ol>
+      </div>
+      <div>
+        <h3>世界复产记录</h3>
+        <ul class="relief-flow recovery-totals" aria-label="已提交工业统计">
+          <li><span id="recovery-active">0</span><small>在制批次</small></li>
+          <li><span id="recovery-parts">0</span><small>合格部件</small></li>
+          <li><span id="recovery-pads">0</span><small>已拆解发射台</small></li>
+        </ul>
+        <button type="button" id="recovery-history">查看复产记录 ↓</button>
+      </div>
+    </div>
+    <details class="sources"><summary>材料从哪里来</summary>
+      <p>维修停机且原料和备件连续缺乏 18 步时，工坊可拆解民用发射台的三份材料。通过分拣、再制和检验后，两份成为合格部件，一份回到当地底物。两份磨损废件也可再制为一份部件和一份底物。每个工序都耗功，风暴期间暂停。</p>
+      <p>已收到的互助批准会阻止开启新回收批次。拆台后暂停新的勘测和迁徙发射，已发出的航行继续。重建花费三份部件，开工前必须另外备有两份检修部件。</p>
+    </details>
+  </section>
   <section class="observation-record" aria-labelledby="record-title">
     <div class="section-head"><h2 id="record-title">提交记录与守恒</h2><p class="observation-note">游戏计量，与物理估算独立</p></div>
     <div class="record-grid">
@@ -112,7 +137,7 @@
       <div id="lineages"></div>
     </section>
     <section aria-labelledby="timeline-title">
-      <div class="section-head"><h2 id="timeline-title">演化记录</h2><select id="filter" aria-label="筛选演化记录"><option value="milestones">大事记</option><option value="site">当前天体</option><option value="traffic">星际交割</option><option value="relief">互助协定</option><option value="all">近期全部</option></select></div>
+      <div class="section-head"><h2 id="timeline-title">演化记录</h2><select id="filter" aria-label="筛选演化记录"><option value="milestones">大事记</option><option value="site">当前天体</option><option value="traffic">星际交割</option><option value="relief">互助协定</option><option value="recovery">复产工序</option><option value="all">近期全部</option></select></div>
       <p class="history-tools"><button type="button" id="genesis">查看创始时刻</button><span id="history-status" role="status"></span></p>
       <ol id="timeline" class="timeline"></ol>
     </section>

@@ -19,7 +19,9 @@ const errors = {
 const scale = {cell:"细胞生态", organization:"协作组织", organism:"多细胞", settlement:"聚落",
   industry:"地表工业", space:"行星际", interstellar:"星际", intergalactic:"跨星系"};
 const statuses = { queued:"排队", running:"写作中", completed:"已完成", error:"生成未完成" };
-const eventNames = {relief_introduced:"启用聚落互助协定", relief_used:"互助部件投入检修",
+const eventNames = {recovery_introduced:"启用工业复产工序", recovery_started:"准备本地材料复产",
+  recovery_completed:"再制部件通过检验", launchpad_rebuilt:"重建发射台",
+  relief_introduced:"启用聚落互助协定", relief_used:"互助部件投入检修",
   maintenance_introduced:"设备维护制度开始记录", district_offline:"设备首次停机",
   equipment_serviced:"设备完成检修", scrap_recycled:"废料回归底物", organized:"协作组织建立",
   body_formed:"出现多细胞个体", body_budded:"多细胞亲体出芽", settlement_founded:"聚落建立",
@@ -73,6 +75,7 @@ function render(data) {
   node("world-facts").replaceChildren(...[
     ["天体", s.sites], ["活跃生态", s.colonies], ["聚落", s.settlements], ["已建中继站", s.relay_sites],
     ["用于检修的互助部件", s.relief_spent],
+    ["本地再制合格部件", s.recovered_parts],
   ].flatMap(([label,n]) => [create("dt",label),create("dd",format(n))]));
   node("setting").textContent = s.facts;
   const canonKey = JSON.stringify([s.latest,data.volumes]);

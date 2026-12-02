@@ -14,6 +14,8 @@ let timelineRows = new Map();
 let selected = 0;
 const reliefDecisions = {approve: "批准发货", protect_reserve: "本地库存不足", protect_workshop: "本地设备需要检修",
   storm: "风暴期间暂停发货", insufficient_work: "可用功不足"};
+const recoveryStages = {sorting: "分拣", remanufacturing: "再制", inspection: "检验"};
+const recoverySources = {launchpad: "拆解发射台", worn_parts: "再制磨损废件"};
 
 function element(tag, content, className) {
   const node = document.createElement(tag);
@@ -57,6 +59,11 @@ $("relief-history").onclick = () => {
   if (view) renderTimeline(view);
   $("filter").focus();
 };
+$("recovery-history").onclick = () => {
+  $("filter").value = "recovery";
+  if (view) renderTimeline(view);
+  $("filter").focus();
+};
 $("genesis").onclick = () => openFrame(0, 0);
 $("return-live").onclick = () => {
   frameRequest++;
@@ -94,6 +101,7 @@ function renderSites(state) {
   $("site").value = selected;
   routeNetwork.render(state, selected, nameOf);
   renderRelief(state);
+  renderRecovery(state);
   const transit = [
     ...state.in_transit.map((ship) => [ship, "移民 #" + ship.cell.id]),
     ...(state.traffic ?? []).map((trip) => [trip, freightLabel(trip)]),
@@ -121,6 +129,38 @@ function renderSites(state) {
     }
   }
   out.replaceChildren(element("p", summary, "empty"), table);
+}
+
+function renderRecovery(state) {
+  const enabled = !!state.planets[0].recovery;
+  $("recovery-section").hidden = !enabled;
+  $("filter").querySelector('[value="recovery"]').hidden = !enabled;
+  if (!enabled) {
+    if ($("filter").value === "recovery") $("filter").value = "milestones";
+    return;
+  }
+  const planet = state.planets[selected];
+  const {batch, outage, produced} = planet.recovery;
+  const work = Object.keys(recoveryStages);
+  const current = batch ? work.indexOf(batch.stage) + 1 : -1;
+  $("recovery-site").textContent = nameOf(selected) + " · 工坊";
+  $("recovery-status").textContent = batch
+    ? "第 " + batch.started + " 步预留 · " + recoverySources[batch.source] + " · "
+       + (planet.surface?.season === "storm" ? "风暴期间暂停" : "待" + recoveryStages[batch.stage])
+    : !planet.surface?.settlement?.workshop ? "工坊建成后可组织复产"
+    : (outage ? "缺料停机 " + (outage === 18 ? "至少 18" : outage) + " 步" : "暂无在制批次")
+      + " · 已检验 " + produced + " 份部件";
+  Array.from($("recovery-stages").children).forEach((node,index) => {
+    if (index === current) node.setAttribute("aria-current","step");
+    else node.removeAttribute("aria-current");
+    node.classList.toggle("done", index < current);
+  });
+  const sites = state.planets;
+  const offline = sites.filter((p) => p.surface?.settlement?.workshop && p.maintenance?.wear >= 12).length;
+  $("recovery-summary").textContent = offline + " 座工坊停机";
+  $("recovery-active").textContent = sites.filter((p) => p.recovery.batch).length;
+  $("recovery-parts").textContent = sites.reduce((n,p) => n + p.recovery.produced, 0);
+  $("recovery-pads").textContent = sites.reduce((n,p) => n + p.recovery.dismantled, 0);
 }
 
 function renderRelief(state) {
@@ -244,6 +284,12 @@ function freightLabel(transfer) {
 function describe(effect) {
   const place = nameOf(effect.planet);
   switch (effect.kind) {
+    case "recovery_introduced": return "工坊开始预留废件，并登记分阶段复产";
+    case "recovery_started": return place + " · " + recoverySources[effect.source] + " · 预留 " + effect.material + " 份材料，耗功 " + effect.work;
+    case "recovery_progress": return place + " · " + recoverySources[effect.source] + " · 完成"
+      + (effect.stage === "inspection" ? "再制" : "分拣") + "，耗功 " + effect.work + "，下一步" + recoveryStages[effect.stage];
+    case "recovery_completed": return place + " · 通过检验 · " + effect.parts + " 份部件入库、" + effect.residue + " 份底物回收，检验耗功 " + effect.work;
+    case "launchpad_rebuilt": return place + " · 重建发射台，保留两份维修部件";
     case "relief_introduced": return "启用聚落互助协定，建立应急信号链";
     case "relief_decided": return place + " · 审理" + nameOf(effect.petition.requester) + "第 " + effect.petition.issued +
       " 步申请 · " + reliefDecisions[effect.decision] + " · 本地库存 " + effect.available_parts + " 部件，磨损 " + effect.wear + "/12";
@@ -294,6 +340,7 @@ function renderTimeline(data) {
     if (filter === "site") return related(effect).includes(selected);
     if (filter === "traffic") return ["transfer_sent", "transfer_arrived", "departure", "arrival"].includes(effect.kind);
     if (filter === "relief") return effect.kind.startsWith("relief_") || !!effect.transfer?.petition;
+    if (filter === "recovery") return effect.kind.startsWith("recovery_") || effect.kind === "launchpad_rebuilt";
     return true;
   });
   if (filter !== "milestones") rows.splice(50);

@@ -10,6 +10,7 @@ pub mod evolution;
 pub mod gateway;
 pub mod observatory;
 pub mod planetary;
+pub mod recovery;
 pub mod regions;
 pub mod relief;
 pub mod store;

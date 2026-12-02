@@ -145,6 +145,7 @@ impl Novel {
             "settlements":state.planets.iter().filter(|p|p.surface.as_ref().is_some_and(|s|s.settlement.is_some())).count(),
             "relay_sites":state.planets.iter().filter(|p|p.surface.as_ref().and_then(|s|s.settlement.as_ref()).is_some_and(|s|s.relay)).count(),
             "relief_spent":state.planets.iter().filter_map(|p|p.council.as_ref().map(|c|c.spent)).sum::<u64>(),
+            "recovered_parts":state.planets.iter().filter_map(|p|p.recovery.as_ref().map(|r|r.produced)).sum::<u64>(),
             "colonies":state.planets.iter().filter(|p|!p.cells.is_empty() || p.surface.as_ref().is_some_and(|s|!s.bodies.is_empty())).count(),
             "rules":state.rules().split(';').next(),
             "latest":milestones.into_iter().take(6).collect::<Vec<_>>()

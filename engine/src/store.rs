@@ -526,7 +526,9 @@ impl Store {
                                 "launch_facility":p.organization.as_ref().is_some_and(|org|org.facility),
                                 "equipment_operational":p.operational(),
                                 "relief":p.council.as_ref().map(|c|json!({"waiting":c.pending,
-                                    "repair_stock":c.material(),"received":c.received,"spent":c.spent}))})).collect::<Vec<_>>()});
+                                    "repair_stock":c.material(),"received":c.received,"spent":c.spent})),
+                                "recovery":p.recovery.as_ref().map(|r|json!({"batch":r.batch,
+                                    "parts_produced":r.produced,"launchpads_dismantled":r.dismantled}))})).collect::<Vec<_>>()});
                     }
                 }
                 let delta: Delta = serde_json::from_str(&raw)?;
@@ -964,6 +966,7 @@ fn decode_state(text: &str, rules: &str) -> Result<State> {
         evolution::SURFACE_RULES,
         evolution::INDUSTRY_RULES,
         evolution::RELIEF_RULES,
+        evolution::RECOVERY_RULES,
     ]
     .iter()
     .any(|known| rules == hash(known))
@@ -1017,7 +1020,10 @@ fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Resu
     )?;
     if matches!(
         after.rules(),
-        evolution::SURFACE_RULES | evolution::INDUSTRY_RULES | evolution::RELIEF_RULES
+        evolution::SURFACE_RULES
+            | evolution::INDUSTRY_RULES
+            | evolution::RELIEF_RULES
+            | evolution::RECOVERY_RULES
     ) {
         let Delta::Evolution { turn } = delta else {
             bail!("unexpected biosphere event")
@@ -1035,7 +1041,7 @@ fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Resu
         if new_milestone
             || (matches!(
                 after.rules(),
-                evolution::INDUSTRY_RULES | evolution::RELIEF_RULES
+                evolution::INDUSTRY_RULES | evolution::RELIEF_RULES | evolution::RECOVERY_RULES
             ) && after.revision().is_multiple_of(256))
         {
             tx.execute(
@@ -1049,8 +1055,25 @@ fn commit(tx: &rusqlite::Transaction<'_>, before: &State, delta: &Delta) -> Resu
 
 fn milestone_key(effect: &evolution::Effect) -> Option<(u8, &'static str)> {
     use crate::planetary::Freight;
+    use crate::recovery::RecoverySource;
     use evolution::Effect::*;
     Some(match effect {
+        RecoveryIntroduced => (0, "recovery_charter"),
+        RecoveryStarted { planet, source, .. } => (
+            *planet,
+            match source {
+                RecoverySource::Launchpad => "launchpad_dismantled",
+                RecoverySource::WornParts => "worn_parts_reserved",
+            },
+        ),
+        RecoveryCompleted { planet, source, .. } => (
+            *planet,
+            match source {
+                RecoverySource::Launchpad => "launchpad_parts_yield",
+                RecoverySource::WornParts => "worn_parts_yield",
+            },
+        ),
+        LaunchpadRebuilt { planet } => (*planet, "launchpad_rebuilt"),
         ReliefIntroduced => (0, "relief_charter"),
         ReliefDecided {
             planet, decision, ..

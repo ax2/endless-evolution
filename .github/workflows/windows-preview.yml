@@ -1,0 +1,22 @@
+name: Windows preview
+on:
+  push:
+    tags:
+      - 'v0.1.0-evolution.*'
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the Windows release build
+        run: cargo test --locked --release
+      - name: Publish the tested executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME target/release/endless-evolution.exe `
+            --repo $env:GITHUB_REPOSITORY --verify-tag --prerelease --generate-notes
